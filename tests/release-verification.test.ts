@@ -40,6 +40,7 @@ const expected = {
 
 afterEach(async () => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true })
 })
@@ -499,7 +500,19 @@ describe('remote release orchestration', () => {
     const run = vi.fn(async (command: string, args: string[], options: { timeoutMs: number }) => {
       expect(command).toBe('gh')
       expect(options.timeoutMs).toBe(1000)
-      if (args[0] === 'api') return JSON.stringify({ sha: expected.commit })
+      if (args[0] === 'api') {
+        expect(args[1]).toMatch(new RegExp(`^repos/${REPOSITORY}/`))
+        return JSON.stringify(
+          args[1].includes('/commits/')
+            ? { sha: expected.commit }
+            : {
+                tag_name: f.metadata.tagName,
+                draft: f.metadata.isDraft,
+                prerelease: f.metadata.isPrerelease,
+                assets: f.metadata.assets,
+              },
+        )
+      }
       if (args[1] === 'view') return JSON.stringify(f.metadata)
       expect(args.slice(0, 5)).toEqual([
         'release',
@@ -527,20 +540,8 @@ describe('remote release orchestration', () => {
         },
       ) => {
         expect(options.timeoutMs).toBe(1000)
-        if (url.includes('/commits/'))
-          return { bytes: Buffer.from(JSON.stringify({ sha: expected.commit })) }
-        if (url.startsWith('https://api.github.com/')) {
-          return {
-            bytes: Buffer.from(
-              JSON.stringify({
-                tag_name: f.metadata.tagName,
-                draft: f.metadata.isDraft,
-                prerelease: f.metadata.isPrerelease,
-                assets: f.metadata.assets,
-              }),
-            ),
-          }
-        }
+        // Any accidental return to anonymous API reads fails this fixture.
+        expect(new URL(url).hostname).not.toBe('api.github.com')
         const name = url.split('/').at(-1)!
         const bytes = f.files[name]
         expect(options.maxBytes).toBe(bytes.length)
@@ -611,16 +612,31 @@ describe('remote release orchestration', () => {
     )
   })
 
-  it('verifies published assets, latest twice and the public alias without invoking gh', async () => {
+  it('uses authenticated gh metadata and anonymous downloads for every published asset and alias', async () => {
     const r = remoteFixture()
     r.f.metadata.isDraft = false
     const result = await verifier.verifyRemote({ ...r.settings, mode: 'remote-public' }, r)
     expect(result.manifest).toEqual(r.f.manifest)
     expect(result.latestVerified).toBe(true)
-    expect(r.run).not.toHaveBeenCalled()
-    expect(r.request.mock.calls.filter(([url]) => url.endsWith('/releases/latest'))).toHaveLength(2)
+    expect(r.run.mock.calls.every(([command, args]) => command === 'gh' && args[0] === 'api')).toBe(
+      true,
+    )
+    expect(
+      r.run.mock.calls.filter(([, args]) => args[1].endsWith('/releases/latest')),
+    ).toHaveLength(2)
+    expect(r.request.mock.calls.every(([url]) => new URL(url).hostname === 'github.com')).toBe(true)
     expect(r.request.mock.calls.filter(([, options]) => options.destination)).toHaveLength(6)
     await expect(readdir(r.seenDirectories[0])).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('does not fall back to anonymous API requests when authenticated metadata fails', async () => {
+    const r = remoteFixture()
+    r.f.metadata.isDraft = false
+    r.run.mockRejectedValue(new Error('GitHub metadata request failed (HTTP 403)'))
+    await expect(
+      verifier.verifyRemote({ ...r.settings, mode: 'remote-public' }, r),
+    ).rejects.toThrow('HTTP 403')
+    expect(r.request).not.toHaveBeenCalled()
   })
 
   it.each(['stale latest', 'stale alias redirect', 'corrupt latest alias', 'latest changed'])(
@@ -629,17 +645,20 @@ describe('remote release orchestration', () => {
       const r = remoteFixture()
       r.f.metadata.isDraft = false
       const original = r.request.getMockImplementation()!
+      const originalRun = r.run.getMockImplementation()!
       let latestReads = 0
-      r.request.mockImplementation(async (url, options) => {
-        const response = await original(url, options)
-        if (url.endsWith('/releases/latest')) {
+      r.run.mockImplementation(async (command, args, options) => {
+        const response = await originalRun(command, args, options)
+        if (args[1].endsWith('/releases/latest')) {
           latestReads++
           if (scenario === 'stale latest' || (scenario === 'latest changed' && latestReads === 2)) {
-            const metadata = JSON.parse(response.bytes!.toString())
-            metadata.tag_name = 'v1.1.9'
-            return { bytes: Buffer.from(JSON.stringify(metadata)) }
+            return JSON.stringify({ ...JSON.parse(response), tag_name: 'v1.1.9' })
           }
         }
+        return response
+      })
+      r.request.mockImplementation(async (url, options) => {
+        const response = await original(url, options)
         if (url === verifier.LATEST_ALIAS_URL) {
           if (scenario === 'stale alias redirect') return { urls: [url, assetUrl('1.1.9', alias)] }
           if (scenario === 'corrupt latest alias')
@@ -660,6 +679,8 @@ describe('bounded unauthenticated public requests', () => {
   const url = assetUrl(expected.version, alias)
 
   it('streams to a new file, follows allowlisted redirects and omits authentication', async () => {
+    vi.stubEnv('GH_TOKEN', 'test-token-must-not-reach-asset-hosts')
+    vi.stubEnv('GITHUB_TOKEN', 'another-test-token')
     const path = join(await directory(), 'download.dmg')
     const cdn = 'https://release-assets.githubusercontent.com/test?opaque=cdn'
     const fetchImpl = vi.fn(async (_url: string, options: RequestInit) => {
@@ -744,6 +765,30 @@ describe('bounded unauthenticated public requests', () => {
     await expect(verifier.fetchPublic(url, { fetchImpl, timeoutMs: 20 })).rejects.toThrow(
       'timed out',
     )
+  })
+
+  it('reports the failed endpoint and cooldown without leaking signed queries or response bodies', async () => {
+    const cdn = 'https://release-assets.githubusercontent.com/file?token=secret'
+    const fetchImpl = vi.fn(async (current: string) =>
+      current === url
+        ? new Response(null, { status: 302, headers: { location: cdn } })
+        : new Response('untrusted secret response body', {
+            status: 403,
+            headers: {
+              'x-ratelimit-remaining': '0',
+              'x-ratelimit-reset': '1800000000',
+              'retry-after': '60',
+            },
+          }),
+    )
+    const error = await verifier.fetchPublic(url, { fetchImpl }).catch((value: Error) => value)
+    expect(error.message).toContain('HTTP 403 at https://release-assets.githubusercontent.com/file')
+    expect(error.message).toContain('rate limit remaining=0')
+    expect(error.message).toContain(new Date(1800000000000).toISOString())
+    expect(error.message).toContain('retry after 60s')
+    expect(error.message).not.toContain('secret')
+    // Do not hammer the provider while its cooldown is active.
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
   it('does not expose remote error messages or signed CDN query strings', async () => {
