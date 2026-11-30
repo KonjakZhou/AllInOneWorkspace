@@ -123,13 +123,15 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 5. `scripts/sign-ci-release.mjs` 临时恢复原私钥，调用 `release.mjs sign` 校验构建记录、提交、版本及摘要后签名，生成固定名 DMG，最后删除私钥。
 6. `scripts/verify-release.mjs assets` 在发布 runner 核验签名及五个附件。手动本地发布仍可用 `local` 同时核验签名和 App/DMG。
 7. `pnpm release` 创建/更新草稿，上传五个附件；`verify-release.mjs remote-draft` 重新下载并验证签名与摘要；草稿附件集合必须恰好为五个允许的文件，额外附件也会阻止发布。
-8. 再次检查已发布版本和源码关系，通过后正式发布并设为 latest。最后 `verify-release.mjs remote-public` 验证公开下载与 README 固定入口。整个过程在同一工作流内，不依赖 token 创建的标签触发另一个工作流。
+8. 再次检查已发布版本和源码关系，通过后正式发布并设为 latest。最后 `verify-release.mjs remote-public` 通过带认证的 `gh api` 读取版本、标签和 latest 元数据，使用完全不带 Token/Cookie 的独立客户端验证全部公开附件及 README 固定入口。该步骤必须传入内置 `GH_TOKEN`，避免 runner 共享出口 IP 的匿名 API 配额耗尽；Token 不传给 GitHub 下载地址或 CDN。整个过程在同一工作流内，不依赖 token 创建的标签触发另一个工作流。
 
 ### 失败与重试
 
 在 Actions 打开失败的 `Release macOS` 运行，选择 **Re-run all jobs**，重试原源码及预留版本。工作流首页的 **Run workflow → main** 则处理当前 main。没有额外的手工版本输入；正常合入自动递增，需显式提升主/次版本时通过 PR 修改 package 版本。
 
-发布前失败：latest 保持不变，可能留下预留标签或草稿；重试只允许更新草稿。后续 main 的发布任务可以继续执行，失败预留号不会分配给其他源码。正式发布后的验证失败：该版本可能已可下载，重试只能验证，不能覆盖公开附件；需要改包时发布新版本。
+发布前失败：latest 保持不变，可能留下预留标签或草稿；重试只允许更新草稿。后续 main 的发布任务可以继续执行，失败预留号不会分配给其他源码。正式发布后的验证失败：该版本可能已可下载，重试只能验证，不能覆盖公开附件；需要改包时发布新版本。若最后一步出现 HTTP 403/429，先区分 API 元数据查询与公开附件下载；API 使用工作流内置 Token，公开附件仍匿名访问。限流时按响应中的 `Retry-After` 或限流重置时间等待，不反复立即重试，不重新生成签名密钥。
+
+工作流或脚本修复合入 main 后会自动运行新的发布；旧运行的 Re-run 使用旧提交/工作流，不能用来验证尚未包含的修复。需要只核验仍为 latest 的已发布版本时，可在修复后的源码目录执行 `node scripts/verify-release.mjs remote-public --version <已发布版本> --commit <该版本标签的完整提交SHA>`；本机先通过 gh 登录，CI 使用内置 `GH_TOKEN`，无需个人 PAT。此命令同时检查 latest 和 README 固定入口，目标版本已不再是 latest 时会拒绝通过，不能作为历史版本的独立复核命令；它不构建、签名、修改或重新发布旧附件。
 
 例如线上为 `1.2.10`：A 合入，预留 `1.2.11` 开始构建；B 合入，等待 A；A 成功后 latest 指向 `1.2.11`，B 再发布 `1.2.12`。若 A 失败而 B 成功且已包含 A，之后重试 A 会跳过。README 的固定入口随 latest 切换，不产生额外机器人提交。
 

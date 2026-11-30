@@ -147,7 +147,15 @@ export async function runCommand(command, args, { timeoutMs = DEFAULT_TIMEOUT_MS
     return result.stdout.trim()
   } catch (error) {
     // Do not echo subprocess output, environment variables or credential-bearing URLs.
-    throw new Error(`${command} ${args[0] ?? ''} failed (${error.code ?? 'timeout/signal'})`)
+    const status = /HTTP (\d{3})/.exec(error.stderr ?? '')?.[1]
+    const rateLimited = /rate limit/i.test(error.stderr ?? '')
+    const operation =
+      command === 'gh' && args[0] === 'api'
+        ? `GitHub metadata request ${args[1]}`
+        : `${command} ${args[0] ?? ''}`
+    throw new Error(
+      `${operation} failed (${status ? `HTTP ${status}` : (error.code ?? 'timeout/signal')})${rateLimited ? '; GitHub rate limit reached; wait for the provider cooldown before retrying' : ''}`,
+    )
   }
 }
 
@@ -276,6 +284,22 @@ function publicUrl(input) {
   return url.href
 }
 
+function publicHttpFailure(response, url) {
+  // Report the endpoint, never a signed CDN query or an untrusted response body.
+  const target = new URL(url)
+  const details = []
+  const remaining = response.headers.get('x-ratelimit-remaining')
+  const reset = response.headers.get('x-ratelimit-reset')
+  const retryAfter = response.headers.get('retry-after')
+  if (remaining === '0') details.push('GitHub rate limit remaining=0')
+  if (reset && /^\d{1,12}$/.test(reset))
+    details.push(`rate limit resets at ${new Date(Number(reset) * 1000).toISOString()}`)
+  if (retryAfter && /^\d{1,8}$/.test(retryAfter)) details.push(`retry after ${retryAfter}s`)
+  return new Error(
+    `Public download returned HTTP ${response.status} at ${target.origin}${target.pathname}${details.length ? `; ${details.join('; ')}` : ''}`,
+  )
+}
+
 // One deadline covers redirects AND the response body. Streaming avoids buffering installers.
 // Native fetch does not consult gh auth, GH_TOKEN, netrc or browser cookies.
 export async function fetchPublic(
@@ -310,7 +334,7 @@ export async function fetchPublic(
       }
       if (response.status !== 200 || !response.body) {
         await response.body?.cancel()
-        throw new Error(`Public download returned HTTP ${response.status}`)
+        throw publicHttpFailure(response, current)
       }
       if (Number(response.headers.get('content-length')) > maxBytes) {
         await response.body.cancel()
@@ -362,11 +386,9 @@ export async function verifyRemote(
   const directory = await mkdtemp(join(tmpdir(), 'aio-release-download-'))
   try {
     const api = async (path) => {
-      const result = await request(`https://api.github.com/repos/${REPOSITORY}/${path}`, {
-        timeoutMs,
-        maxBytes: 1024 * 1024,
-      })
-      return JSON.parse(result.bytes.toString('utf8'))
+      // Metadata does not prove anonymous access. Use gh's authenticated API quota,
+      // then independently download EVERY asset through the credential-free client.
+      return JSON.parse(await run('gh', ['api', `repos/${REPOSITORY}/${path}`], { timeoutMs }))
     }
     let metadata
     let assets
@@ -484,7 +506,7 @@ local: after signing, verify signed assets and read-only mounted DMG against App
 local-unsigned: verify build-manifest.json, ZIP/DMG and mounted DMG against App; no key, signature or alias.
 assets: verify signed five-asset directory only; no App or mounting required.
 remote-draft: verify draft metadata/tag and all five assets downloaded with gh.
-remote-public: verify published assets, latest and fixed alias using unauthenticated HTTPS.
+remote-public: query metadata through authenticated gh API; verify all assets and the fixed alias using unauthenticated HTTPS.
 Signed modes trust only build/update-public-key.json; no private key or App launch is needed.
 Success prints a JSON report; any failure exits nonzero. Remote temporary files are removed.`)
     return

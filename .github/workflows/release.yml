@@ -152,6 +152,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/ci-release.mjs publish
       - name: Verify public downloads and the README link
+        env:
+          # Only gh metadata queries use this token; installer/CDN downloads stay anonymous.
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/verify-release.mjs remote-public
       - name: Clean up signing material
         if: always()
