@@ -1,28 +1,36 @@
 import { spawnSync } from 'node:child_process'
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { appendFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { compareVersions, REPOSITORY, STABLE } from '../electron/updates/protocol.ts'
 
 const RECORD = '.release/source.json'
 const SHA = /^[a-f0-9]{40}$/
-const BOT = {
-  GIT_AUTHOR_NAME: 'github-actions[bot]',
-  GIT_COMMITTER_NAME: 'github-actions[bot]',
-  GIT_AUTHOR_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
-  GIT_COMMITTER_EMAIL: '41898282+github-actions[bot]@users.noreply.github.com',
+export function requireVersionIncrease(version, tags, base) {
+  if (typeof version !== 'string' || !STABLE.test(version))
+    throw new Error('package.json 必须使用稳定版本号 X.Y.Z')
+  const versions = tags
+    .filter((tag) => tag.startsWith('v') && STABLE.test(tag.slice(1)))
+    .map((tag) => tag.slice(1))
+  if (base !== undefined) versions.push(base)
+  const highest = versions.sort(compareVersions).at(-1)
+  if (highest !== undefined && compareVersions(version, highest) <= 0)
+    throw new Error(`package.json 版本 ${version} 必须高于 ${highest}（main 或已用版本标签）`)
+  return version
 }
 
-export function nextVersion(tags, base) {
-  if (!STABLE.test(base)) throw new Error('package.json 必须使用稳定版本号')
-  const versions = tags
-    .filter((t) => /^v/.test(t) && STABLE.test(t.slice(1)))
-    .map((t) => t.slice(1))
-  const highest = versions.sort(compareVersions).at(-1)
-  if (!highest || compareVersions(base, highest) > 0) return base
-  const parts = highest.split('.')
-  parts[2] = String(BigInt(parts[2]) + 1n)
-  return parts.join('.')
+export function checkPullRequestVersion(base, cwd = process.cwd()) {
+  const { git, packageVersion } = gitRepository(cwd)
+  if (!SHA.test(base ?? '') || git('rev-parse', 'HEAD^1') !== base)
+    throw new Error('PR 检查必须基于 GitHub 生成的合入提交及其 main 父提交')
+  const mainVersion = packageVersion(base)
+  if (typeof mainVersion !== 'string' || !STABLE.test(mainVersion))
+    throw new Error('main 的 package.json 必须使用稳定版本号 X.Y.Z')
+  return requireVersionIncrease(
+    packageVersion('HEAD'),
+    git('tag', '--list', 'v*').split('\n'),
+    mainVersion,
+  )
 }
 
 // The queue serializes writers; ancestry also protects against out-of-order scheduling.
@@ -100,18 +108,29 @@ export function gitRepository(cwd = process.cwd()) {
     if (record && record.version !== tag.slice(1)) throw new Error('版本标签与发布记录不匹配')
     return { tag, commit, version: tag.slice(1), source: record?.source ?? commit }
   }
-  return { git, ancestor, exists, recordAt, readTag }
+  const packageVersion = (commit) => JSON.parse(git('show', `${commit}:package.json`)).version
+  return { git, ancestor, exists, recordAt, readTag, packageVersion }
 }
 
 export async function reserveRelease(source, cwd = process.cwd()) {
   if (!SHA.test(source)) throw new Error('必须提供完整 main 提交 SHA')
-  const { git, exists, recordAt } = gitRepository(cwd)
+  const { git, exists, recordAt, packageVersion } = gitRepository(cwd)
   const sourceTag = `release-source-${source}`
   if (exists(`refs/tags/${sourceTag}`)) {
     const commit = git('rev-parse', `refs/tags/${sourceTag}^{commit}`)
     const record = recordAt(commit)
-    if (!record || record.source !== source) throw new Error('源码预留标签的发布记录不匹配')
-    const tag = `v${record.version}`
+    if ((record?.source ?? commit) !== source) throw new Error('源码预留标签的发布记录不匹配')
+    const version = record?.version ?? packageVersion(source)
+    if (typeof version !== 'string' || !STABLE.test(version))
+      throw new Error('package.json 必须使用稳定版本号 X.Y.Z')
+    const tag = `v${version}`
+    if (!record)
+      requireVersionIncrease(
+        version,
+        git('tag', '--list', 'v*')
+          .split('\n')
+          .filter((name) => name !== tag),
+      )
     if (git('rev-parse', `refs/tags/${tag}^{commit}`) !== commit)
       throw new Error('预留的版本标签不匹配')
     const remoteRefs = new Map(
@@ -129,32 +148,20 @@ export async function reserveRelease(source, cwd = process.cwd()) {
           '预留标签尚未完整持久化到远端，或与本地不一致；请从干净 checkout 重新运行任务',
         )
     }
-    return { source, commit, version: record.version, tag }
+    return { source, commit, version, tag }
   }
   if (git('status', '--porcelain')) throw new Error('工作区必须干净，拒绝丢弃改动')
   if (git('rev-parse', 'HEAD') !== source) throw new Error('必须在指定源码提交分配版本')
-  const pkgPath = resolve(cwd, 'package.json')
-  const pkg = JSON.parse(await readFile(pkgPath, 'utf8'))
-  const version = nextVersion(git('tag', '--list').split('\n'), pkg.version)
-  pkg.version = version
-  await writeFile(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
-  await mkdir(resolve(cwd, '.release'), { recursive: true })
-  await writeFile(
-    resolve(cwd, RECORD),
-    JSON.stringify({ schemaVersion: 1, repository: REPOSITORY, source, version }, null, 2) + '\n',
+  const version = requireVersionIncrease(
+    packageVersion(source),
+    git('tag', '--list', 'v*').split('\n'),
   )
-  git('add', '--', 'package.json', RECORD)
-  command('git', ['commit', '-m', `chore(release): v${version}\n\nSource-Commit: ${source}`], {
-    cwd,
-    env: { ...process.env, ...BOT },
-  })
-  const commit = git('rev-parse', 'HEAD')
   const tag = `v${version}`
-  git('tag', tag, commit)
-  git('tag', sourceTag, commit)
+  git('tag', tag, source)
+  git('tag', sourceTag, source)
   // Both refs are the durable allocation. Either both are stored or neither is stored.
   git('push', '--atomic', 'origin', `refs/tags/${tag}`, `refs/tags/${sourceTag}`)
-  return { source, commit, version, tag }
+  return { source, commit: source, version, tag }
 }
 
 function assertCI() {
@@ -212,11 +219,11 @@ export async function main(mode) {
     throw new Error('源码不属于远端 main')
   const published = publishedReleases(repo)
   if (mode === 'prepare') {
-    let reservation
-    if (repo.exists(`refs/tags/release-source-${source}`))
-      reservation = await reserveRelease(source)
-    let plan = decideRelease(source, published, reservation, repo.ancestor)
-    if (plan.mode === 'allocate') plan = { mode: 'build', ...(await reserveRelease(source)) }
+    let plan = decideRelease(source, published, undefined, repo.ancestor)
+    if (plan.mode === 'allocate') {
+      const reservation = await reserveRelease(source)
+      plan = decideRelease(source, published, reservation, repo.ancestor)
+    }
     if (['build', 'verify'].includes(plan.mode)) {
       if (repo.git('status', '--porcelain')) throw new Error('工作区不干净')
       repo.git('checkout', '--detach', plan.commit)
@@ -224,10 +231,10 @@ export async function main(mode) {
     await output(plan)
   } else if (mode === 'publish') {
     const commit = repo.git('rev-parse', 'HEAD')
-    const record = repo.recordAt(commit)
-    if (!record || record.source !== source) throw new Error('当前构建不对应本次 main 提交')
-    const reservation = repo.readTag(`v${record.version}`)
-    if (reservation.commit !== commit) throw new Error('标签不对应本次构建')
+    if (!repo.exists(`refs/tags/release-source-${source}`))
+      throw new Error('找不到本次 main 的版本预留')
+    const reservation = await reserveRelease(source)
+    if (reservation.commit !== commit) throw new Error('标签不对应本次 main 构建')
     const decision = decideRelease(source, published, reservation, repo.ancestor)
     if (decision.mode !== 'build')
       throw new Error('发布状态已变化，请重新运行完整任务；不覆盖正式版本')
@@ -245,5 +252,8 @@ export async function main(mode) {
   } else throw new Error('Expected prepare or publish')
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
-  await main(process.argv[2])
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (process.argv[2] === 'check-pr')
+    console.log(`PR 版本校验通过：${checkPullRequestVersion(process.env.PR_BASE_SHA)}`)
+  else await main(process.argv[2])
+}

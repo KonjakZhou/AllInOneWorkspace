@@ -11,7 +11,6 @@ const script = new URL('../scripts/ci-release.mjs', import.meta.url).href
 const directories: string[] = []
 const recordPath = '.release/source.json'
 const personalEmail = 'fixture-person@example.invalid'
-const botEmail = '41898282+github-actions[bot]@users.noreply.github.com'
 
 // All Git subprocesses, including those started by the production script, use
 // isolated configuration and can only contact local file remotes.
@@ -100,22 +99,23 @@ async function fixture() {
   const work = join(root, 'work')
   await git(root, 'init', '--bare', '--initial-branch=main', remote)
   await git(root, 'clone', remote, work)
-  // Local identity and inherited identity must both be overridden for releases.
   await git(work, 'config', 'user.name', 'Fixture Person')
   await git(work, 'config', 'user.email', personalEmail)
   const pkg = {
     name: 'ci-release-fixture',
-    version: '1.2.10',
+    version: '1.2.11',
     private: true,
     scripts: { build: 'echo fixture' },
     dependencies: { fixture: '1.0.0' },
   }
-  await writeJson(work, 'package.json', pkg)
+  await writeJson(work, 'package.json', { ...pkg, version: '1.2.10' })
   await writeFile(join(work, 'app.txt'), 'original source\n')
   await git(work, 'add', '--', 'package.json', 'app.txt')
   await git(work, 'commit', '-m', 'Fixture source')
-  const source = await git(work, 'rev-parse', 'HEAD')
   await git(work, 'tag', 'v1.2.10')
+  await writeJson(work, 'package.json', pkg)
+  await git(work, 'commit', '-am', 'Bump source version')
+  const source = await git(work, 'rev-parse', 'HEAD')
   await git(work, 'push', '--set-upstream', 'origin', 'main', '--tags')
   return { root, remote, work, source, pkg }
 }
@@ -147,75 +147,56 @@ async function snapshot(cwd: string) {
   }
 }
 
-describe('nextVersion', () => {
+describe('version gate', () => {
   it.each([
-    { name: 'uses the package baseline without tags', tags: [], base: '1.2.10', next: '1.2.10' },
-    {
-      name: 'sorts patches numerically',
-      tags: ['v1.2.10', 'v1.2.9'],
-      base: '1.2.0',
-      next: '1.2.11',
-    },
-    {
-      name: 'sorts minor versions numerically',
-      tags: ['v1.10.2', 'v1.9.99'],
-      base: '1.2.0',
-      next: '1.10.3',
-    },
-    {
-      name: 'sorts major versions numerically',
-      tags: ['v10.0.0', 'v9.99.99'],
-      base: '1.2.0',
-      next: '10.0.1',
-    },
-    {
-      name: 'counts reserved version tags before publication',
-      tags: ['v1.2.11', 'v1.2.10', `release-source-${'a'.repeat(40)}`],
-      base: '1.2.10',
-      next: '1.2.12',
-    },
-    {
-      name: 'uses an explicitly raised baseline',
-      tags: ['v1.99.99'],
-      base: '2.0.0',
-      next: '2.0.0',
-    },
-    {
-      name: 'increments a baseline already tagged',
-      tags: ['v1.2.10'],
-      base: '1.2.10',
-      next: '1.2.11',
-    },
-    {
-      name: 'ignores unstable and unrelated tags',
-      tags: [
-        'v99.0.0-beta.1',
-        'v99.0.0+build',
-        'v01.0.0',
-        '1.2.99',
-        'release-source-1.2.99',
-        'v1.2',
-        '',
-      ],
-      base: '1.2.10',
-      next: '1.2.10',
-    },
-    {
-      name: 'retains integer precision beyond Number.MAX_SAFE_INTEGER',
-      tags: ['v1.2.9007199254740993', 'v1.2.9007199254740992'],
-      base: '1.2.0',
-      next: '1.2.9007199254740994',
-    },
-  ])('$name', async ({ tags, base, next }) => {
-    expect(await invoke('nextVersion', [tags, base])).toBe(next)
+    ['1.2.10', '1.2.10', []],
+    ['1.2.9', '1.2.10', []],
+    ['1.2.12', '1.2.11', ['v1.2.12']],
+    ['1.9.99', '1.2.11', ['v1.10.0']],
+    ['1.2.9007199254740992', '1.2.0', ['v1.2.9007199254740993']],
+  ])('rejects version %s against main %s and tags %j', async (version, base, tags) => {
+    await expect(invoke('requireVersionIncrease', [version, tags, base])).rejects.toThrow(
+      '必须高于',
+    )
   })
 
-  it.each(['1.2', 'v1.2.3', '01.2.3', '1.2.3-beta.1', '1.2.3+build', ''])(
-    'rejects the unstable package baseline %j',
-    async (base) => {
-      await expect(invoke('nextVersion', [['v1.2.10'], base])).rejects.toThrow('稳定版本号')
+  it.each(['1.2', 'v1.2.3', '01.2.3', '1.2.3-beta.1', '1.2.3+build', '', null])(
+    'rejects invalid version %j',
+    async (version) => {
+      await expect(invoke('requireVersionIncrease', [version, [], '1.2.10'])).rejects.toThrow(
+        '稳定版本号',
+      )
     },
   )
+
+  it('keeps the explicit version and ignores non-stable tags', async () => {
+    expect(
+      await invoke('requireVersionIncrease', [
+        '1.2.13',
+        ['v1.2.12', 'v9.0.0-beta.1', 'release-source-deadbeef'],
+        '1.2.11',
+      ]),
+    ).toBe('1.2.13')
+  })
+
+  it('compares the proposed merge to its current main parent and reserved versions', async () => {
+    const f = await fixture()
+    await git(f.work, 'tag', 'v1.2.12')
+    await git(f.work, 'switch', '-c', 'change')
+    await writeJson(f.work, 'package.json', { ...f.pkg, version: '1.2.12' })
+    await git(f.work, 'commit', '-am', 'Conflicting version')
+    await git(f.work, 'switch', 'main')
+    await git(f.work, 'merge', '--no-ff', 'change')
+    await expect(invoke('checkPullRequestVersion', [f.source], f.work)).rejects.toThrow(
+      '必须高于 1.2.12',
+    )
+    await writeJson(f.work, 'package.json', { ...f.pkg, version: '1.2.13' })
+    await git(f.work, 'commit', '-am', 'Correct version', '--amend')
+    expect(await invoke('checkPullRequestVersion', [f.source], f.work)).toBe('1.2.13')
+    await expect(invoke('checkPullRequestVersion', ['a'.repeat(40)], f.work)).rejects.toThrow(
+      'main 父提交',
+    )
+  })
 })
 
 describe('decideRelease', () => {
@@ -299,41 +280,19 @@ describe('decideRelease', () => {
 })
 
 describe('reserveRelease with an isolated bare remote', () => {
-  it('persists both tags on one release commit with only version metadata and a bot identity', async () => {
+  it('persists both tags on the same unmodified main commit', async () => {
     const f = await fixture()
     const result = await reserve(f.work, f.source)
     expect(result).toEqual({
       source: f.source,
-      commit: expect.stringMatching(/^[a-f0-9]{40}$/),
-      version: '1.2.11',
+      commit: f.source,
+      version: f.pkg.version,
       tag: 'v1.2.11',
     })
-    expect(result.commit).not.toBe(f.source)
-    for (const tag of [result.tag, `release-source-${f.source}`]) {
-      expect(await git(f.remote, 'rev-parse', `refs/tags/${tag}^{commit}`)).toBe(result.commit)
-    }
+    for (const tag of [result.tag, `release-source-${f.source}`])
+      expect(await git(f.remote, 'rev-parse', `refs/tags/${tag}^{commit}`)).toBe(f.source)
     expect(await git(f.remote, 'rev-parse', 'refs/heads/main')).toBe(f.source)
-    expect(await git(f.remote, 'rev-parse', 'refs/tags/v1.2.10')).toBe(f.source)
-    expect(await git(f.work, 'show', '-s', '--format=%P', result.commit)).toBe(f.source)
-    expect(
-      (await git(f.work, 'diff-tree', '--no-commit-id', '--name-only', '-r', result.commit))
-        .split('\n')
-        .sort(),
-    ).toEqual([recordPath, 'package.json'].sort())
-    expect(await readJson(f.work, 'package.json')).toEqual({ ...f.pkg, version: '1.2.11' })
-    expect(await readJson(f.work, recordPath)).toEqual({
-      schemaVersion: 1,
-      repository: REPOSITORY,
-      source: f.source,
-      version: '1.2.11',
-    })
-    expect(await readFile(join(f.work, 'app.txt'), 'utf8')).toBe('original source\n')
-    expect(await git(f.work, 'show', '-s', '--format=%an%n%ae%n%cn%n%ce', result.commit)).toBe(
-      ['github-actions[bot]', botEmail, 'github-actions[bot]', botEmail].join('\n'),
-    )
-    expect(await git(f.work, 'show', '-s', '--format=fuller', result.commit)).not.toContain(
-      personalEmail,
-    )
+    expect(await readJson(f.work, 'package.json')).toEqual(f.pkg)
     expect(await git(f.work, 'status', '--porcelain')).toBe('')
     expect(await invoke('readTag', [result.tag], f.remote)).toEqual(result)
   })
@@ -396,27 +355,28 @@ describe('reserveRelease with an isolated bare remote', () => {
     expect(await invoke('readTag', [first.tag], retry)).toEqual(first)
   })
 
-  it('allocates consecutive versions to consecutive main sources without rewriting main', async () => {
+  it('reads the specified versions from consecutive main sources', async () => {
     const f = await fixture()
     const first = await reserve(f.work, f.source)
     const secondWork = await clone(f, 'second-source')
     await writeFile(join(secondWork, 'app.txt'), 'second source\n')
-    await git(secondWork, 'add', '--', 'app.txt')
+    await writeJson(secondWork, 'package.json', { ...f.pkg, version: '1.2.15' })
+    await git(secondWork, 'add', '--', 'app.txt', 'package.json')
     await git(secondWork, 'commit', '-m', 'Second source')
     const secondSource = await git(secondWork, 'rev-parse', 'HEAD')
     await git(secondWork, 'push', 'origin', 'main')
     const second = await reserve(secondWork, secondSource)
-    expect([first.version, second.version]).toEqual(['1.2.11', '1.2.12'])
+    expect([first.version, second.version]).toEqual(['1.2.11', '1.2.15'])
     expect(second.source).toBe(secondSource)
     expect(second.commit).not.toBe(first.commit)
     expect(await git(f.remote, 'rev-parse', 'refs/heads/main')).toBe(secondSource)
-    expect(await git(f.remote, 'show', '-s', '--format=%P', second.commit)).toBe(secondSource)
+    expect(second.commit).toBe(secondSource)
     for (const result of [first, second]) {
       for (const tag of [result.tag, `release-source-${result.source}`])
         expect(await git(f.remote, 'rev-parse', `refs/tags/${tag}^{commit}`)).toBe(result.commit)
     }
     const retry = await clone(f, 'retry-after-second')
-    expect(await reserve(retry, f.source)).toEqual(first)
+    await expect(reserve(retry, f.source)).rejects.toThrow('必须高于 1.2.15')
     expect(await reserve(retry, secondSource)).toEqual(second)
   })
 
@@ -523,24 +483,41 @@ describe('reservation record validation', () => {
 
   it('rejects a source reservation tag pointing to a legacy commit with no record', async () => {
     const f = await fixture()
-    await git(f.work, 'tag', `release-source-${f.source}`)
+    await git(f.work, 'tag', `release-source-${f.source}`, 'v1.2.10')
     await expect(reserve(f.work, f.source)).rejects.toThrow('源码预留标签的发布记录不匹配')
   })
 
   it('rejects a source tag whose version tag points to a different commit', async () => {
     const f = await fixture()
     const result = await reserve(f.work, f.source)
-    await git(f.work, 'tag', '--force', result.tag, f.source)
+    await git(f.work, 'tag', '--force', result.tag, 'v1.2.10')
     const remoteBefore = await refs(f.remote)
     await expect(reserve(f.work, f.source)).rejects.toThrow('预留的版本标签不匹配')
     expect(await refs(f.remote)).toBe(remoteBefore)
   })
 
-  it('rejects a version tag whose name disagrees with its release record', async () => {
+  it('reads historical auto-numbered releases and rejects mismatched tag names', async () => {
     const f = await fixture()
-    const result = await reserve(f.work, f.source)
-    await git(f.work, 'tag', 'v1.2.12', result.commit)
-    await expect(invoke('readTag', ['v1.2.12'], f.work)).rejects.toThrow('版本标签与发布记录不匹配')
+    await mkdir(join(f.work, '.release'))
+    await writeJson(f.work, recordPath, {
+      schemaVersion: 1,
+      repository: REPOSITORY,
+      source: f.source,
+      version: '1.2.12',
+    })
+    await writeJson(f.work, 'package.json', { ...f.pkg, version: '1.2.12' })
+    await git(f.work, 'add', '--', recordPath, 'package.json')
+    await git(f.work, 'commit', '-m', 'Legacy release')
+    const commit = await git(f.work, 'rev-parse', 'HEAD')
+    await git(f.work, 'tag', 'v1.2.12')
+    await git(f.work, 'tag', 'v1.2.13')
+    expect(await invoke('readTag', ['v1.2.12'], f.work)).toEqual({
+      tag: 'v1.2.12',
+      version: '1.2.12',
+      commit,
+      source: f.source,
+    })
+    await expect(invoke('readTag', ['v1.2.13'], f.work)).rejects.toThrow('版本标签与发布记录不匹配')
   })
 })
 

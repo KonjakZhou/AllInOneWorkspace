@@ -101,9 +101,11 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 
 ### 版本与源码如何绑定
 
-`scripts/ci-release.mjs prepare` 固定触发任务的 main SHA，读取全部稳定版本标签（包括失败任务的预留版本），选择下一个补丁号。若源码 `package.json` 显式设置了高于全部标签的稳定版本，则使用该版本，可用于次版本或主版本发布。
+每个合入 main 的 PR 都要提升 `package.json.version`。PR 的 `version-bump` 检查要求待合入版本严格高于当前 main 以及所有已存在的稳定版本标签，含失败任务的预留标签。两个 PR 声明同一版本时，先合入的 PR 占用该版本，另一个 PR 更新到最新 main 后须再次提升版本。
 
-自动化在该源码提交上生成一个只修改 `package.json` 版本和 `.release/source.json` 的发布提交，用 GitHub bot 的公开 noreply 身份提交，不向 main 回写。发布记录包含源码 SHA、仓库和版本号；发布提交的父提交必须就是源码 SHA，验证时也检查不能夹带额外代码。App、清单和版本标签都对应这个发布提交。因此 main 中的 package 版本不代表最新安装版本，最新安装版本以 Release 为准。
+仓库的 main 规则集要求通过 PR 合入，并将 GitHub Actions 的 `version-bump` 和 `check` 设为必过检查，要求 PR 分支在合入前与 main 同步。首次启用时先用 PR 跑出两个检查，再将规则集设为 Active。合入后在 Actions 查看发布进度，在 Releases 查看最新已发布的安装包。
+
+`scripts/ci-release.mjs prepare` 从触发任务的 main 提交读取 `package.json.version`，以该版本构建、签名和发布。新版本标签直接指向该 main 提交，App、清单和标签使用同一版本及提交。历史发布的 `.release/source.json` 记录继续用于定位旧标签对应的 main 源码。发布成功前，latest 继续指向上一正式版本。
 
 构建前通过一次原子 push 同时保存 `v<版本号>` 和 `release-source-<源码SHA>` 两个不可移动的标签。这是持久化的版本预留，尚不是正式 Release；即使 runner 中断，也能在重试中找到同一提交和版本。标签可能先于安装包出现；下载请以正式 Release 为准。不要删除预留标签来回收版本，也不要强推标签。
 
@@ -117,7 +119,7 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 ### 工作流执行顺序
 
 1. 各 job 安装 `.nvmrc` 指定的 Node.js、固定的 pnpm 11.25.0。版本预留与签名发布在独立 Ubuntu runner 上执行 `pnpm install --frozen-lockfile --ignore-scripts`，不执行依赖生命周期脚本；构建在 macOS arm64 runner（`macos-15`，显式检查架构）上正常安装依赖。Actions 使用完整提交 SHA 固定。
-2. 分配或恢复版本；忽略已被新版包含的任务。源码提交固定后不在构建中切换到新 main。
+2. 预留或恢复源码声明的版本；忽略已被新版包含的任务。源码提交固定后不在构建中切换到新 main。
 3. `node scripts/release.mjs build-unsigned` 执行单元测试及 `pnpm dist`（包括类型检查），保存绑定当前提交及安装包摘要的本地构建记录。此阶段不提供签名 Secret。
 4. 原生安装器测试、实际 ZIP 结构测试，以及隔离账号的打包 App 启动和更新入口验证。`verify-release.mjs local-unsigned` 核验 App/只读挂载 DMG 的版本和 `app.asar` 一致性。测试不读取真实账号，不访问飞书等个人服务。仅将验证后的 ZIP、DMG 和构建记录作为当前运行的 artifact 传递到全新的签名发布 runner，artifact 保留 7 天。
 5. `scripts/sign-ci-release.mjs` 临时恢复原私钥，调用 `release.mjs sign` 校验构建记录、提交、版本及摘要后签名，生成固定名 DMG，最后删除私钥。
@@ -127,7 +129,7 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 
 ### 失败与重试
 
-在 Actions 打开失败的 `Release macOS` 运行，选择 **Re-run all jobs**，重试原源码及预留版本。工作流首页的 **Run workflow → main** 则处理当前 main。没有额外的手工版本输入；正常合入自动递增，需显式提升主/次版本时通过 PR 修改 package 版本。
+在 Actions 打开失败的 `Release macOS` 运行，选择 **Re-run all jobs**，重试原源码及预留版本。工作流首页的 **Run workflow → main** 则处理当前 main。版本号统一在 PR 中修改 `package.json.version`。
 
 发布前失败：latest 保持不变，可能留下预留标签或草稿；重试只允许更新草稿。后续 main 的发布任务可以继续执行，失败预留号不会分配给其他源码。正式发布后的验证失败：该版本可能已可下载，重试只能验证，不能覆盖公开附件；需要改包时发布新版本。若最后一步出现 HTTP 403/429，先区分 API 元数据查询与公开附件下载；API 使用工作流内置 Token，公开附件仍匿名访问。限流时按响应中的 `Retry-After` 或限流重置时间等待，不反复立即重试，不重新生成签名密钥。
 
