@@ -15,7 +15,7 @@ export default defineWidget({
   description: '浏览 A 股和国内 ETF 的交易策略与研究灵感。',
   version: 1,
   icon: 'news',
-  accent: 'sage',
+  accent: 'lavender',
   chrome: 'compact',
   defaultSize: { w: 5, h: 7 },
   minSize: { w: 3, h: 5 },

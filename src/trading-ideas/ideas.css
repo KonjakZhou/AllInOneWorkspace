@@ -1,4 +1,7 @@
 .ideas-card {
+  --ideas-card-ink: #443653;
+  --ideas-card-muted: #62566f;
+  --ideas-card-line: #ded6e9;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -7,8 +10,8 @@
   padding: 12px 14px 0;
   --widget-scroll-footer-inline-margin: -14px;
   --widget-scroll-footer-extra-width: 28px;
-  --widget-scroll-footer-color: #56645b;
-  --widget-scroll-footer-border: #dbe2d8;
+  --widget-scroll-footer-color: var(--ideas-card-muted);
+  --widget-scroll-footer-border: var(--ideas-card-line);
 }
 .ideas-card header,
 .ideas-actions {
@@ -24,13 +27,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #314939;
+  color: var(--ideas-card-ink);
   font-size: 15px;
 }
 .ideas-card header span,
 .ideas-card-list small,
 .ideas-card-list p {
-  color: #56645b;
+  color: var(--ideas-card-muted);
   font-size: 11px;
 }
 .ideas-card-list {
@@ -45,6 +48,10 @@
   border-radius: 7px;
   color: #344c3c;
   background: #fffefa;
+}
+.ideas-card button {
+  border-color: var(--ideas-card-line);
+  color: var(--ideas-card-ink);
 }
 .ideas-card-list button {
   display: block;
@@ -76,7 +83,10 @@
   padding: 6px 10px;
   font-size: 12px;
 }
-.ideas-card button:hover,
+.ideas-card button:hover {
+  border-color: #cbbdde;
+  background: #ece8f3;
+}
 .ideas-page button:hover {
   border-color: #bacaba;
   background: #e9efe5;
@@ -142,9 +152,12 @@
   font: inherit;
   font-size: 13px;
 }
-.ideas-picker button:focus-visible,
-.ideas-page summary:focus-visible,
 .ideas-card button:focus-visible {
+  outline: 2px solid #8267a3;
+  outline-offset: 2px;
+}
+.ideas-picker button:focus-visible,
+.ideas-page summary:focus-visible {
   outline: 2px solid #709578;
   outline-offset: 2px;
 }
