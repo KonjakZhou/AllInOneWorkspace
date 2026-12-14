@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { MailDetail, MailSummary, MailProvider } from '../../src/shared/mail'
+import { providerSchema, type MailDetail, type MailSummary } from '../../src/shared/mail'
 
 const tokenSchema = z.object({
   access: z.string(),
@@ -7,49 +7,36 @@ const tokenSchema = z.object({
   expires: z.number(),
   refreshExpires: z.number().optional(),
 })
-const desktopSchema = z.object({
-  clientId: z.string().regex(/^[\w.-]+\.apps\.googleusercontent\.com$/),
-  secret: z.string().min(1).max(512),
-})
 const identitySchema = z.object({ id: z.uuid(), email: z.email() })
 const imapCredentialSchema = identitySchema.extend({
-  provider: z.enum(['netease', 'feishu']),
+  provider: providerSchema,
   password: z.string(),
   sentPath: z.string(),
 })
-export const credentialSchema = z.union([
-  identitySchema.extend({
-    provider: z.literal('gmail'),
-    token: tokenSchema,
-    config: desktopSchema,
-  }),
-  identitySchema.extend({
-    provider: z.literal('feishu'),
-    token: tokenSchema,
-    appId: z.string(),
-    appSecret: z.string(),
-  }),
-  imapCredentialSchema,
-])
+const feishuCredentialSchema = identitySchema.extend({
+  provider: z.literal('feishu'),
+  token: tokenSchema,
+  appId: z.string(),
+  appSecret: z.string(),
+})
+const credentialSchema = z.union([feishuCredentialSchema, imapCredentialSchema])
+const gmailIdentity = identitySchema.extend({ provider: z.literal('gmail') })
+const disconnectedGmail = gmailIdentity.extend({ needsAppPassword: z.literal(true) })
 export const registrySchema = z.object({
-  accounts: z.array(credentialSchema),
-  google: desktopSchema.optional(),
+  accounts: z.array(z.union([credentialSchema, disconnectedGmail])),
+})
+// Read the former Gmail entries as identities only so users can reconnect in place.
+export const storedRegistrySchema = z.object({
+  accounts: z.array(
+    z.union([registrySchema.shape.accounts.element, gmailIdentity.extend({ token: z.object({}) })]),
+  ),
+  google: z.unknown().optional(),
 })
 export type MailCredential = z.infer<typeof credentialSchema>
 export type MailRegistry = z.infer<typeof registrySchema>
 export type ImapCredential = z.infer<typeof imapCredentialSchema>
-export type OAuthCredential<P extends Exclude<MailProvider, 'netease'>> = Extract<
-  MailCredential,
-  { provider: P; token: z.infer<typeof tokenSchema> }
->
+export type FeishuCredential = z.infer<typeof feishuCredentialSchema>
 export type Token = z.infer<typeof tokenSchema>
-export type DesktopConfig = z.infer<typeof desktopSchema>
-export const googleFileSchema = z.object({
-  installed: z.object({
-    client_id: desktopSchema.shape.clientId,
-    client_secret: desktopSchema.shape.secret,
-  }),
-})
 export type Range = { start: number; end: number }
 export type Folder = 'inbox' | 'sent'
 export type RangeResult = {

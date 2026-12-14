@@ -1,12 +1,17 @@
-import { mkdtemp, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { gmail } from '../electron/mail/gmail'
 import { type MailCredential, MailError } from '../electron/mail/provider'
 import { MailService, type Providers } from '../electron/mail/service'
 import { MailStorage } from '../electron/mail/storage'
-import { defaultMailFilter, mailKey, type MailCursor, type MailSummary } from '../src/shared/mail'
+import {
+  connectSchema,
+  defaultMailFilter,
+  mailKey,
+  type MailCursor,
+  type MailSummary,
+} from '../src/shared/mail'
 import { MAIL_POLICY } from '../src/shared/mail-policy'
 
 const work = '75b2a68f-fd95-47ae-ad06-a88e9c353ad0'
@@ -25,7 +30,6 @@ afterEach(async () => {
     await fixture.storage.cleanup()
     await rm(fixture.directory, { recursive: true, force: true })
   }
-  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -44,7 +48,7 @@ function row(account: string, id: string, time: number, sent = false): MailSumma
   }
 }
 
-async function setup(items: MailSummary[], google?: Providers['gmail']) {
+async function setup(items: MailSummary[]) {
   directory = await mkdtemp(join(tmpdir(), 'mail-service-'))
   const storage = new MailStorage(directory, {
     isAsyncEncryptionAvailable: async () => true,
@@ -97,7 +101,6 @@ async function setup(items: MailSummary[], google?: Providers['gmail']) {
   const drivers: Providers = {
     imap,
     feishu: { ...unused, clear: vi.fn() },
-    gmail: google ?? unused,
   }
   const service = new MailService(storage, open, changed, drivers, () => clock)
   service.activate(work)
@@ -130,21 +133,14 @@ describe('共享邮箱服务', () => {
       const identity = { id: first, email: 'test@example.com' }
       const token = { access: 'test', refresh: 'test', expires: now + day }
       const credential: MailCredential =
-        source === 'gmail'
-          ? {
+        source === 'feishu-oauth'
+          ? { ...identity, provider: 'feishu', token, appId: 'cli_test', appSecret: 'test' }
+          : {
               ...identity,
-              provider: 'gmail',
-              token,
-              config: { clientId: 'test.apps.googleusercontent.com', secret: 'test' },
+              provider: source === 'feishu-imap' ? 'feishu' : source,
+              password: 'test',
+              sentPath: 'Sent',
             }
-          : source === 'feishu-oauth'
-            ? { ...identity, provider: 'feishu', token, appId: 'cli_test', appSecret: 'test' }
-            : {
-                ...identity,
-                provider: source === 'netease' ? 'netease' : 'feishu',
-                password: 'test',
-                sentPath: 'Sent',
-              }
       const range = vi.fn(async () => ({ items: [{ ...incoming }], exhausted: true }))
       const read = vi.fn(async () => {})
       for (const driver of Object.values(drivers)) Object.assign(driver, { range, read })
@@ -226,38 +222,23 @@ describe('共享邮箱服务', () => {
   })
 
   it('在目标 Gmail 账号打开会话，缺少会话标识时按原始邮件 ID 搜索', async () => {
-    const { service, storage, open } = await setup([], gmail)
+    const { service, storage, open, imap } = await setup([])
     const accounts: MailCredential[] = [first, second].map((id, index) => ({
       id,
       provider: 'gmail',
       email: 'mail' + index + '@gmail.com',
-      config: { clientId: 'test.apps.googleusercontent.com', secret: 'test' },
-      token: { access: 'access-' + index, refresh: 'refresh', expires: now + day },
+      password: 'abcdefghijklmnop',
+      sentPath: '[Gmail]/Sent Mail',
     }))
     service.deactivate()
     await storage.save(work, { accounts })
     service.activate(work)
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string, init?: RequestInit) => {
-        const url = new URL(input)
-        const hasThread = url.pathname.endsWith('/with-thread')
-        expect(new Headers(init?.headers).get('Authorization')).toBe(
-          'Bearer access-' + (hasThread ? 0 : 1),
-        )
-        if (url.searchParams.get('format') === 'raw')
-          return Response.json({
-            raw: Buffer.from('Subject: Test\r\n\r\nThe body').toString('base64url'),
-          })
-        expect(url.searchParams.get('fields')).toContain('threadId')
-        return Response.json({
-          id: hasThread ? 'with-thread' : 'search-by-id',
-          ...(hasThread ? { threadId: '19ab22fc91' } : {}),
-          internalDate: now - 3000,
-          payload: { headers: [{ name: 'Message-ID', value: '<id+reply@example.com>' }] },
-        })
-      }),
-    )
+    vi.mocked(imap.detail).mockImplementation(async (account, id) => ({
+      message: row(account.id, id, now - 3000),
+      body: '正文',
+      gmail:
+        id === 'with-thread' ? { threadId: '19ab22fc91' } : { messageId: 'id+reply@example.com' },
+    }))
     await expect(service.openReply(work, { account: first, id: 'with-thread' })).resolves.toEqual({
       kind: 'thread',
     })
@@ -270,6 +251,79 @@ describe('共享邮箱服务', () => {
         'https://mail.google.com/mail/?authuser=mail1%40gmail.com#search/rfc822msgid%3Aid%2Breply%40example.com',
       ],
     ])
+  })
+
+  it('升级后清除旧 Gmail 凭证和缓存，并使用原账号 ID 重新连接', async () => {
+    const incoming = row(second, 'netease-history', now - 2 * day)
+    const { service, storage, imap } = await setup([incoming])
+    service.deactivate()
+    const { accounts } = await storage.load(work)
+    const legacy = {
+      accounts: [
+        {
+          id: first,
+          provider: 'gmail',
+          email: 'old@gmail.com',
+          token: { access: 'old-access', refresh: 'old-refresh', expires: now + day },
+        },
+        accounts[1],
+      ],
+      google: { clientId: 'old-client-id', secret: 'old-secret' },
+    }
+    const vault = join(directory, 'connections', 'mail-v1', work + '.json')
+    const ciphertext = Buffer.from(Buffer.from(JSON.stringify(legacy)).map((byte) => byte ^ 0x5a))
+    await writeFile(
+      vault,
+      JSON.stringify({ version: 1, ciphertext: ciphertext.toString('base64') }),
+    )
+    await storage.put(work, first, 'legacy', { items: [row(first, 'legacy-api-id', now - day)] })
+    await storage.put(work, second, 'history', { items: [incoming] })
+
+    service.activate(work)
+    const waiting = { id: first, provider: 'gmail', email: 'old@gmail.com', needsAppPassword: true }
+    expect((await service.state(work)).accounts[0]).toMatchObject({
+      id: first,
+      email: 'old@gmail.com',
+      reauthorize: true,
+    })
+    const migrated = JSON.parse(await readFile(vault, 'utf8'))
+    expect(
+      JSON.parse(
+        Buffer.from(
+          Buffer.from(migrated.ciphertext, 'base64').map((byte) => byte ^ 0x5a),
+        ).toString(),
+      ),
+    ).toEqual({ accounts: [waiting, accounts[1]] })
+    expect(await storage.recent(work, first)).toEqual([])
+    expect(await service.cached(work, defaultMailFilter, true)).toEqual([incoming])
+    await service.list(work, defaultMailFilter)
+    expect(vi.mocked(imap.range).mock.calls.every(([account]) => account.id === second)).toBe(true)
+
+    const reconnect = {
+      provider: 'gmail',
+      reconnect: first,
+      email: 'old@gmail.com',
+      password: 'abcd efgh ijkl mnop',
+    } as const
+    expect(connectSchema.safeParse({ ...reconnect, password: 'ordinary-password' }).success).toBe(
+      false,
+    )
+    await expect(
+      service.connect(work, connectSchema.parse({ ...reconnect, email: 'other@gmail.com' })),
+    ).rejects.toThrow('请使用原邮箱')
+    expect(imap.discoverSent).not.toHaveBeenCalled()
+    await expect(service.connect(work, connectSchema.parse(reconnect))).resolves.toEqual({
+      connected: true,
+    })
+    expect(imap.discoverSent).toHaveBeenCalledWith(
+      expect.objectContaining({ email: 'old@gmail.com', password: 'abcdefghijklmnop' }),
+      expect.any(AbortSignal),
+      undefined,
+    )
+    expect((await service.state(work)).accounts.find(({ id }) => id === first)).toMatchObject({
+      email: 'old@gmail.com',
+      reauthorize: false,
+    })
   })
 
   it('飞书 IMAP 与已有飞书账号共用邮箱身份校验，历史使用统一磁盘缓存', async () => {

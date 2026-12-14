@@ -14,6 +14,16 @@ import {
 const DAY = 86400000
 const getRef = z.tuple([z.string().min(1), z.string().regex(/^\d+$/), z.number().int().positive()])
 type Identity = Pick<ImapCredential, 'provider' | 'email' | 'password'>
+const hosts: Record<Identity['provider'], string> = {
+  feishu: 'imap.feishu.cn',
+  netease: 'imap.163.com',
+  gmail: 'imap.gmail.com',
+}
+const authErrors: Record<Identity['provider'], string> = {
+  feishu: '飞书邮箱登录失败。请确认管理员已允许第三方客户端登录，并检查邮箱地址和专用密码。',
+  netease: '163 邮箱登录失败。请检查 IMAP 开关与客户端授权码。',
+  gmail: 'Gmail 登录失败。请检查邮箱地址、两步验证及为该账号生成的应用专用密码。',
+}
 function localDate(time: number) {
   return new Date(time).toISOString().slice(0, 10)
 }
@@ -26,7 +36,7 @@ async function connect<T>(
   signal.throwIfAborted()
   const name = mailProviderNames[credential.provider]
   const client = new ImapFlow({
-    host: credential.provider === 'feishu' ? 'imap.feishu.cn' : 'imap.163.com',
+    host: hosts[credential.provider],
     port: 993,
     secure: true,
     tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
@@ -64,12 +74,7 @@ async function connect<T>(
       issue.authenticationFailed ||
       /unsafe login|authentication|authorization|login failed/i.test(issue.responseText ?? '')
     )
-      throw new MailError(
-        credential.provider === 'feishu'
-          ? '飞书邮箱登录失败。请确认管理员已允许第三方客户端登录，并检查邮箱地址和专用密码。'
-          : '163 邮箱登录失败。请检查 IMAP 开关与客户端授权码。',
-        'auth',
-      )
+      throw new MailError(authErrors[credential.provider], 'auth')
     if (code === 'ENOTFOUND' || code === 'EAI_AGAIN')
       throw new MailError(name + ' IMAP 服务器域名解析失败。', 'network')
     if (/CERT|^ERR_(TLS|SSL)|SELF_SIGNED|UNABLE_TO_VERIFY/i.test(code))
@@ -157,6 +162,20 @@ function summary(
     inbox: path.toUpperCase() === 'INBOX',
     sent: path === credential.sentPath,
     unread: !(raw.flags?.has('\\Seen') ?? false),
+  }
+}
+
+function gmailReplyIds(raw: FetchMessageObject) {
+  // Gmail's IMAP extension returns the same conversation ID in decimal.
+  const threadId =
+    raw.threadId && /^[1-9]\d{0,19}$/u.test(raw.threadId)
+      ? BigInt(raw.threadId).toString(16)
+      : undefined
+  const messageId = raw.envelope?.messageId?.trim().replace(/^<(.*)>$/u, '$1')
+  return {
+    threadId: threadId && threadId.length <= 16 ? threadId : undefined,
+    messageId:
+      messageId && /^[^\s<>@]{1,256}@[^\s<>@]{1,253}$/u.test(messageId) ? messageId : undefined,
   }
 }
 
@@ -262,13 +281,20 @@ export const imap: Provider<ImapCredential> & { discoverSent: typeof discoverSen
       async (client, path, validity, uid) => {
         const raw = await client.fetchOne(
           String(uid),
-          { internalDate: true, envelope: true, flags: true, bodyStructure: true },
+          {
+            internalDate: true,
+            envelope: true,
+            flags: true,
+            bodyStructure: true,
+            ...(credential.provider === 'gmail' ? { threadId: true } : {}),
+          },
           { uid: true },
         )
         if (!raw || raw.flags?.has('\\Deleted')) throw new MailError('这封邮件已不可用。')
         const text = await body(client, raw, maxBodyBytes)
         return {
           message: summary(credential, path, validity, raw, text),
+          ...(credential.provider === 'gmail' ? { gmail: gmailReplyIds(raw) } : {}),
           body:
             maxBodyText(text) +
             (Buffer.byteLength(text) >= maxBodyBytes

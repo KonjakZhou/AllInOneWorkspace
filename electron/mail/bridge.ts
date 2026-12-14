@@ -10,7 +10,6 @@ export function mailBridge(owner: string): MailAPI {
   }
   return {
     state: () => invoke('state'),
-    importGoogle: () => invoke('import-google'),
     openSetupGuide: (guide) => invoke('setup-guide', guide),
     connect: (input) => invoke('connect', input),
     cancel: () => invoke('cancel'),

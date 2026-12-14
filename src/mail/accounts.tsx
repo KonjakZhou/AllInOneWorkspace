@@ -22,6 +22,17 @@ const feishuMethods = [
   { value: 'quick', label: '飞书快捷授权' },
   { value: 'custom', label: '自建飞书应用' },
 ] as const
+const imapPasswordLabels = {
+  feishu: '客户端专用密码',
+  netease: '客户端授权码',
+  gmail: '应用专用密码',
+}
+const imapHints = {
+  feishu: '管理员允许第三方客户端登录后，在飞书桌面端的邮箱设置中生成专用密码。',
+  netease: '在网页版 163 邮箱设置中开启 IMAP，并生成客户端授权码。',
+  gmail:
+    '为要连接的 Google 账号开启两步验证，然后生成并粘贴 16 位应用专用密码。部分组织账号或受保护的账号可能无法生成。',
+}
 type FeishuMethod = (typeof feishuMethods)[number]['value']
 
 export function useMailAccounts(api: MailAPI) {
@@ -78,14 +89,14 @@ export function MailAccounts({
   const [error, setError] = useState('')
   const [disconnect, setDisconnect] = useState<MailAccount | null>(null)
   const active = working || !!state?.setup
-  const usesImap = provider === 'netease' || (provider === 'feishu' && feishuMethod === 'imap')
+  const usesImap = provider !== 'feishu' || feishuMethod === 'imap'
   const needsSentFolder = usesImap && folders.length > 0 && !path
   const guide = provider === 'feishu' ? (usesImap ? 'feishuImap' : 'feishuOAuth') : provider
   const guideLabel = {
     feishuImap: '查看飞书专用密码获取教程',
     feishuOAuth: '查看飞书应用权限申请教程',
     netease: '查看 163 客户端授权码获取教程',
-    gmail: '查看 Gmail 桌面 OAuth 配置教程',
+    gmail: '去 Google 生成应用专用密码',
   }[guide]
 
   function clearImapSetup() {
@@ -123,7 +134,7 @@ export function MailAccounts({
     const reconnect = target?.id
     const imap = { email, password, sentPath: path || undefined, reconnect }
     let input: MailConnect
-    if (provider === 'gmail') input = { provider, reconnect }
+    if (provider === 'gmail') input = { provider, ...imap }
     else if (provider === 'netease') input = { provider, ...imap }
     else if (feishuMethod === 'imap') input = { provider, method: 'imap', ...imap }
     else if (feishuMethod === 'custom') input = { provider, appId, appSecret, reconnect }
@@ -162,7 +173,7 @@ export function MailAccounts({
                 disabled={active}
                 onClick={() => select(account.provider, account)}
               >
-                重新授权
+                {account.provider === 'gmail' ? '重新连接' : '重新授权'}
               </button>
               <button
                 className="button small"
@@ -206,7 +217,9 @@ export function MailAccounts({
         <form className="form-stack" onSubmit={submit}>
           {(!!target || !!state?.accounts.length) && (
             <h3 className="mail-account-title">
-              {target ? '重新授权 ' + target.email : '添加邮箱'}
+              {target
+                ? (target.provider === 'gmail' ? '重新连接 ' : '重新授权 ') + target.email
+                : '添加邮箱'}
             </h3>
           )}
           <ChoicePicker
@@ -261,25 +274,6 @@ export function MailAccounts({
               )}
             </>
           )}
-          {provider === 'gmail' && (
-            <>
-              <p className="field-hint">
-                在 Google Cloud 启用 Gmail API、配置 OAuth
-                同意屏幕，再创建「桌面应用」客户端并导入下载的 JSON。外部应用处于 Testing
-                时，刷新令牌通常在 7 天后过期。
-              </p>
-              <div>
-                <button
-                  className="button small"
-                  type="button"
-                  disabled={active}
-                  onClick={() => void perform(() => api.importGoogle())}
-                >
-                  {state?.gmailConfigured ? '更换 Google OAuth 配置' : '导入 Google OAuth 配置'}
-                </button>
-              </div>
-            </>
-          )}
           {usesImap && (
             <>
               <label>
@@ -296,7 +290,7 @@ export function MailAccounts({
                 />
               </label>
               <label>
-                {provider === 'feishu' ? '客户端专用密码' : '客户端授权码'}
+                {imapPasswordLabels[provider]}
                 <input
                   type="password"
                   autoComplete="off"
@@ -310,11 +304,7 @@ export function MailAccounts({
                   }}
                 />
               </label>
-              <p className="field-hint">
-                {provider === 'feishu'
-                  ? '管理员允许第三方客户端登录后，在飞书桌面端的邮箱设置中生成专用密码。'
-                  : '在网页版 163 邮箱设置中开启 IMAP，并生成客户端授权码。'}
-              </p>
+              <p className="field-hint">{imapHints[provider]}</p>
               {!!folders.length && (
                 <ChoicePicker
                   label="已发送文件夹"
@@ -383,14 +373,7 @@ export function MailAccounts({
                 返回添加
               </button>
             )}
-            <button
-              className="button primary"
-              disabled={
-                active ||
-                needsSentFolder ||
-                (provider === 'gmail' && !state?.gmailConfigured && !target)
-              }
-            >
+            <button className="button primary" disabled={active || needsSentFolder}>
               <Plus size={15} />
               {active ? '正在连接…' : target ? '重新连接' : '连接邮箱'}
             </button>

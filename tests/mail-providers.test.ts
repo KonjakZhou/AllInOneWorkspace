@@ -1,8 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Readable } from 'node:stream'
-import { authorizeGmail, gmail, renewGmail } from '../electron/mail/gmail'
 import { discoverSent, imap } from '../electron/mail/imap'
-import type { ImapCredential, OAuthCredential } from '../electron/mail/provider'
+import type { ImapCredential } from '../electron/mail/provider'
 
 const connect = vi.hoisted(() => vi.fn())
 vi.mock('imapflow', () => ({
@@ -14,7 +13,6 @@ vi.mock('imapflow', () => ({
 }))
 
 afterEach(() => {
-  vi.unstubAllGlobals()
   vi.resetAllMocks()
 })
 
@@ -26,113 +24,6 @@ const neteaseAccount: ImapCredential = {
   sentPath: '已发送',
 }
 const signal = () => new AbortController().signal
-
-describe('Gmail', () => {
-  it('通过桌面 OAuth 识别正确邮箱，并保留或轮换离线令牌', async () => {
-    const realFetch = globalThis.fetch
-    let requested: URLSearchParams | undefined
-    let rotation = 0
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string, init?: RequestInit) => {
-        if (input.endsWith('/profile')) return Response.json({ emailAddress: 'a@gmail.com' })
-        requested = init?.body as URLSearchParams
-        if (requested.get('grant_type') === 'authorization_code')
-          return Response.json({
-            access_token: 'first',
-            refresh_token: 'refresh-first',
-            expires_in: 3600,
-          })
-        return Response.json({
-          access_token: 'next',
-          expires_in: 3600,
-          ...(rotation++ > 0 ? { refresh_token: 'refresh-next' } : {}),
-        })
-      }),
-    )
-    const config = { clientId: 'test.apps.googleusercontent.com', secret: 'google-desktop-secret' }
-    let oauth!: URL
-    const request = authorizeGmail(
-      config,
-      async (url) => {
-        oauth = new URL(url)
-      },
-      signal(),
-    )
-    await vi.waitFor(() => expect(oauth).toBeDefined())
-    expect(oauth.searchParams.get('scope')).toBe('https://www.googleapis.com/auth/gmail.modify')
-    expect(oauth.searchParams.get('access_type')).toBe('offline')
-    const redirect = new URL(oauth.searchParams.get('redirect_uri')!)
-    expect(redirect.hostname).toBe('127.0.0.1')
-    redirect.searchParams.set('state', oauth.searchParams.get('state')!)
-    redirect.searchParams.set('code', 'browser-code')
-    expect((await realFetch(redirect)).status).toBe(200)
-    const authenticated = await request
-    expect(authenticated.email).toBe('a@gmail.com')
-    expect(requested?.get('code_verifier')).toBeTruthy()
-    const credential: OAuthCredential<'gmail'> = {
-      ...authenticated,
-      config,
-      provider: 'gmail',
-      id: neteaseAccount.id,
-    }
-    const reused = await renewGmail(credential, signal())
-    expect(reused.refresh).toBe('refresh-first')
-    const rotated = await renewGmail({ ...credential, token: reused }, signal())
-    expect(rotated.refresh).toBe('refresh-next')
-    expect(requested?.get('refresh_token')).toBe('refresh-first')
-  })
-
-  it('按 Gmail 标签读取摘要并用远程 modify 移除 UNREAD', async () => {
-    const time = Date.now() - 5000
-    const config = { clientId: 'test.apps.googleusercontent.com', secret: 'desktop-secret' }
-    const credential: OAuthCredential<'gmail'> = {
-      provider: 'gmail',
-      id: neteaseAccount.id,
-      email: 'a@gmail.com',
-      config,
-      token: { access: 'access', refresh: 'refresh', expires: Date.now() + 3600000 },
-    }
-    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
-      const url = new URL(input)
-      if (url.pathname.endsWith('/modify')) {
-        expect(JSON.parse(String(init?.body))).toEqual({ removeLabelIds: ['UNREAD'] })
-        return Response.json({})
-      }
-      if (url.pathname.endsWith('/messages')) {
-        expect(url.searchParams.get('labelIds')).toBe('INBOX')
-        return Response.json({ messages: [{ id: 'gmail-message' }] })
-      }
-      return Response.json({
-        id: 'gmail-message',
-        internalDate: String(time),
-        labelIds: ['INBOX', 'UNREAD'],
-        snippet: '正文摘要',
-        payload: {
-          headers: [
-            { name: 'Subject', value: 'Hello' },
-            { name: 'From', value: 'Sender <from@example.com>' },
-          ],
-        },
-      })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const result = await gmail.range(
-      credential,
-      'inbox',
-      { start: time - 1000, end: time + 1000 },
-      signal(),
-    )
-    expect(result.items[0]).toMatchObject({
-      subject: 'Hello',
-      preview: '正文摘要',
-      unread: true,
-      from: [{ name: 'Sender', email: 'from@example.com' }],
-    })
-    await gmail.read(credential, 'gmail-message', signal())
-    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain('/gmail-message/modify')
-  })
-})
 
 describe('IMAP', () => {
   it('使用 TLS 和客户端 ID，枚举可选择的已发送文件夹', async () => {
@@ -164,21 +55,26 @@ describe('IMAP', () => {
     expect(mock.close).toHaveBeenCalledTimes(2)
   })
 
-  it('使用飞书的 TLS 服务器和专用密码读取收件、发件与正文', async () => {
+  it.each([
+    { provider: 'feishu', host: 'imap.feishu.cn', sentPath: 'Sent Items' },
+    { provider: 'gmail', host: 'imap.gmail.com', sentPath: '[Gmail]/Sent Mail' },
+  ] as const)('$provider 使用 TLS 和专用密码读写邮件', async ({ provider, host, sentPath }) => {
     const account: ImapCredential = {
       ...neteaseAccount,
-      provider: 'feishu',
+      provider,
       email: 'test@example.com',
-      sentPath: 'Sent Items',
+      sentPath,
     }
     const now = Date.now()
     const message = {
       uid: 9,
       internalDate: new Date(now),
       envelope: {
-        subject: '飞书邮件',
+        subject: '测试邮件',
         from: [{ name: '发送者', address: 'from@example.com' }],
+        messageId: '<original@example.com>',
       },
+      threadId: '1278455344230334865',
       flags: new Set<string>(),
       bodyStructure: { type: 'text/plain', part: '1' },
     }
@@ -192,7 +88,7 @@ describe('IMAP', () => {
       search: vi.fn(async () => [message.uid]),
       fetchAll: vi.fn(async () => [message]),
       fetchOne: vi.fn(async () => message),
-      download: vi.fn(async () => ({ content: Readable.from(['飞书正文']) })),
+      download: vi.fn(async () => ({ content: Readable.from(['测试正文']) })),
       messageFlagsAdd: vi.fn(async () => {
         message.flags.add('\\Seen')
         return true
@@ -202,7 +98,7 @@ describe('IMAP', () => {
     expect(await discoverSent(account, signal())).toEqual({ path: account.sentPath })
     expect(connect).toHaveBeenCalledWith(
       expect.objectContaining({
-        host: 'imap.feishu.cn',
+        host,
         port: 993,
         secure: true,
         tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' },
@@ -213,9 +109,9 @@ describe('IMAP', () => {
     const inbox = await imap.range(account, 'inbox', range, signal())
     const sent = await imap.range(account, 'sent', range, signal())
     expect(inbox.items[0]).toMatchObject({
-      subject: '飞书邮件',
+      subject: '测试邮件',
       from: [{ name: '发送者', email: 'from@example.com' }],
-      preview: '飞书正文',
+      preview: '测试正文',
       inbox: true,
       unread: true,
     })
@@ -230,15 +126,42 @@ describe('IMAP', () => {
     )
     expect(refreshed.items[0].preview).toBe('缓存摘要')
     expect(mock.download).toHaveBeenCalledTimes(2)
-    expect(await imap.detail(account, id, signal())).toMatchObject({
+    const detail = await imap.detail(account, id, signal())
+    expect(detail).toMatchObject({
       message: { unread: true },
-      body: '飞书正文',
+      body: '测试正文',
     })
+    if (provider === 'gmail') {
+      expect(detail.gmail).toEqual({
+        threadId: '11bdfc5cae0c8191',
+        messageId: 'original@example.com',
+      })
+      expect(mock.fetchOne).toHaveBeenCalledWith('9', expect.objectContaining({ threadId: true }), {
+        uid: true,
+      })
+    }
     expect(mock.getMailboxLock).toHaveBeenLastCalledWith('INBOX', { readOnly: true })
     expect(mock.messageFlagsAdd).not.toHaveBeenCalled()
     await imap.read(account, id, signal())
     expect(mock.getMailboxLock).toHaveBeenLastCalledWith('INBOX', { readOnly: false })
     expect(mock.messageFlagsAdd).toHaveBeenCalledWith('9', ['\\Seen'], { uid: true })
+  })
+
+  it('Gmail 拒绝凭证时提示使用目标账号的应用专用密码', async () => {
+    const account: ImapCredential = {
+      ...neteaseAccount,
+      provider: 'gmail',
+      email: 'test@gmail.com',
+    }
+    connect.mockReturnValue({
+      on: vi.fn(),
+      close: vi.fn(),
+      connect: vi.fn().mockRejectedValue({ authenticationFailed: true }),
+    })
+    await expect(discoverSent(account, signal())).rejects.toMatchObject({
+      kind: 'auth',
+      message: expect.stringContaining('为该账号生成的应用专用密码'),
+    })
   })
 
   it('区分 IMAP 的连接超时、服务端限流与命令拒绝', async () => {

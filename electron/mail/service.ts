@@ -15,11 +15,9 @@ import {
   type ConnectResult,
 } from '../../src/shared/mail'
 import { authorizeFeishu, createFeishuMail, renewFeishu } from './feishu'
-import { authorizeGmail, gmail, renewGmail } from './gmail'
 import { imap } from './imap'
 import {
   MailError,
-  type DesktopConfig,
   type Folder,
   type MailCredential,
   type MailRegistry,
@@ -32,6 +30,7 @@ import { MailStorage } from './storage'
 const DAY = 86400000
 const FRESH = MAIL_POLICY.refreshMs
 const PAGE = MAIL_POLICY.listPageSize
+const gmailReconnect = '请使用 Gmail 应用专用密码重新连接。'
 type Setup = NonNullable<MailState['setup']>
 type Scope = {
   id: string
@@ -77,7 +76,6 @@ function safeError(error: unknown): MailError {
 const feishu = createFeishuMail()
 export type Providers = {
   feishu: typeof feishu
-  gmail: typeof gmail
   imap: typeof imap
 }
 export class MailService {
@@ -93,7 +91,7 @@ export class MailService {
     private storage: MailStorage,
     private open: (url: string) => Promise<void>,
     private changed: (workspace: string, change: MailChange) => void,
-    private drivers: Providers = { feishu, gmail, imap },
+    private drivers: Providers = { feishu, imap },
     private now = Date.now,
   ) {}
 
@@ -103,7 +101,7 @@ export class MailService {
     const scope: Scope = {
       id,
       lifetime: new AbortController(),
-      registry: this.tail.then(() => this.storage.load(id)),
+      registry: this.queue(() => this.storage.load(id)),
       accounts: new Map(),
       imapOperations: new Map(),
       issues: new Map(),
@@ -118,11 +116,7 @@ export class MailService {
   deactivate() {
     const scope = this.scope
     scope?.lifetime.abort('工作区已切换')
-    if (scope)
-      for (const id of scope.accounts.keys()) {
-        this.drivers.feishu.clear(id)
-        this.drivers.gmail.clear?.(id)
-      }
+    if (scope) for (const id of scope.accounts.keys()) this.drivers.feishu.clear(id)
     this.scope = undefined
     this.inflight.clear()
     this.heads.clear()
@@ -205,7 +199,6 @@ export class MailService {
     for (const key of scope.mailboxRevisions.keys())
       if (key.startsWith(id + ':')) scope.mailboxRevisions.delete(key)
     this.drivers.feishu.clear(id)
-    this.drivers.gmail.clear?.(id)
     scope.issues.delete(id)
     scope.cooldown.delete(id)
     return this.dropCached(scope, id)
@@ -221,6 +214,8 @@ export class MailService {
     const registry = await this.registry(scope)
     const accounts: MailAccount[] = registry.accounts.map((credential) => {
       const { id, email, provider } = credential
+      if ('needsAppPassword' in credential)
+        return { id, email, provider, issue: gmailReconnect, reauthorize: true }
       const issue = scope.issues.get(id)
       return {
         id,
@@ -232,19 +227,13 @@ export class MailService {
         reauthorize: issue?.kind === 'auth',
       }
     })
-    return { accounts, gmailConfigured: !!registry.google, setup: scope.setup?.status ?? null }
-  }
-
-  async importGoogle(workspace: string, google: DesktopConfig) {
-    const scope = this.context(workspace)
-    await this.mutate(scope, (current) => ({ ...current, google }))
-    this.changed(workspace, { kind: 'accounts' })
+    return { accounts, setup: scope.setup?.status ?? null }
   }
 
   async connect(workspace: string, input: MailConnect): Promise<ConnectResult> {
     const scope = this.context(workspace)
     if (scope.setup) throw new MailError('请先完成或取消正在进行的邮箱授权。')
-    const setup = { abort: new AbortController(), status: { provider: input.provider } as Setup }
+    const setup: NonNullable<Scope['setup']> = { abort: new AbortController(), status: {} }
     scope.setup = setup
     const signal = AbortSignal.any([setup.abort.signal, scope.lifetime.signal])
     try {
@@ -273,12 +262,6 @@ export class MailService {
           password: input.password,
           sentPath: choice.path,
         }
-      } else if (input.provider === 'gmail') {
-        const config =
-          current.google ?? (previous?.provider === 'gmail' ? previous.config : undefined)
-        if (!config) throw new MailError('请先导入 Google 桌面 OAuth 配置。')
-        const auth = await authorizeGmail(config, this.open, signal, previous?.email)
-        credential = { ...auth, id, provider: input.provider, config }
       } else {
         if (!!input.appId !== !!input.appSecret)
           throw new MailError('请填写 App ID 和 App Secret。')
@@ -291,7 +274,7 @@ export class MailService {
           this.open,
           ({ userCode, url }) => {
             if (signal.aborted) return
-            setup.status = { provider: 'feishu', code: userCode, url }
+            setup.status = { code: userCode, url }
             this.changed(workspace, { kind: 'accounts' })
           },
           signal,
@@ -363,6 +346,7 @@ export class MailService {
     return this.share(scope.id + ':' + id + ':renew', async () => {
       const credential = (await this.registry(scope)).accounts.find((entry) => entry.id === id)
       if (!credential) throw new MailError('此邮箱已断开。')
+      if ('needsAppPassword' in credential) throw new MailError(gmailReconnect, 'auth')
       if (
         'password' in credential ||
         (credential.token.expires > this.now() + 60000 &&
@@ -371,9 +355,7 @@ export class MailService {
         return credential
       if (credential.token.refreshExpires && this.now() >= credential.token.refreshExpires)
         throw new MailError('邮箱授权已过期，请重新连接。', 'auth')
-      const token = await (credential.provider === 'gmail'
-        ? renewGmail(credential, signal)
-        : renewFeishu(credential, signal))
+      const token = await renewFeishu(credential, signal)
       signal.throwIfAborted()
       const next = { ...credential, token }
       await this.mutate(scope, (current) => {
@@ -399,6 +381,7 @@ export class MailService {
     const signal = this.accountSignal(scope, id)
     const credential = (await this.registry(scope)).accounts.find((account) => account.id === id)
     if (!credential) throw new MailError('此邮箱已断开。')
+    if ('needsAppPassword' in credential) throw new MailError(gmailReconnect, 'auth')
     if (!('password' in credential)) return this.runRemote(scope, id, signal, run)
     // Inbox, sent, body and writes share a mailbox login budget, even across open views.
     const previous = scope.imapOperations.get(id)
@@ -431,7 +414,7 @@ export class MailService {
       run(
         ('password' in credential
           ? this.drivers.imap
-          : this.drivers[credential.provider]) as Provider<MailCredential>,
+          : this.drivers.feishu) as Provider<MailCredential>,
         credential,
         signal,
       )
@@ -469,7 +452,6 @@ export class MailService {
     for (const [key, entry] of this.bodies)
       if (now - entry.used >= MAIL_POLICY.memoryIdleMs) this.bodies.delete(key)
     this.drivers.feishu.expire?.()
-    this.drivers.gmail.expire?.()
     for (const [key, until] of this.scope?.reads ?? [])
       if (until < now) this.scope?.reads.delete(key)
   }
@@ -484,7 +466,7 @@ export class MailService {
     const scope = this.context(workspace)
     this.expire()
     const accounts = (await this.registry(scope)).accounts.filter(
-      ({ id }) => !filter.account || id === filter.account,
+      (entry) => !('needsAppPassword' in entry) && (!filter.account || entry.id === filter.account),
     )
     const items = await Promise.all(
       accounts.map(async ({ id }) => {
@@ -620,9 +602,9 @@ export class MailService {
     return this.share(
       workspace + ':list:' + filterKey + ':' + JSON.stringify(cursor ?? null),
       async () => {
-        const accountList = registry.accounts.filter(
-          ({ id }) => !filter.account || id === filter.account,
-        )
+        const accountList = registry.accounts
+          .filter((entry): entry is MailCredential => !('needsAppPassword' in entry))
+          .filter(({ id }) => !filter.account || id === filter.account)
         if (!accountList.length) return { items: [], next: null, issues: [] }
         const folders: Folder[] =
           filter.folder === 'all'
@@ -797,7 +779,7 @@ export class MailService {
     })
   }
 
-  private mailboxUrl(credential: MailCredential) {
+  private mailboxUrl(credential: Pick<MailCredential, 'provider' | 'email'>) {
     if (credential.provider === 'gmail')
       return 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(credential.email)
     return credential.provider === 'feishu' ? 'https://web.feishu.cn/mail' : 'https://mail.163.com/'
