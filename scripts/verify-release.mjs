@@ -15,6 +15,7 @@ import {
   SIGNATURE_NAME,
   STABLE,
   assetUrl,
+  latestAssetUrl,
   manifestSchema,
   verifyManifest,
 } from '../electron/updates/protocol.ts'
@@ -26,7 +27,7 @@ export const DEFAULT_TIMEOUT_MS = 300_000
 const MAX_TIMEOUT_MS = 900_000
 const MODES = ['local', 'local-unsigned', 'assets', 'remote-draft', 'remote-public']
 export const BUILD_MANIFEST_NAME = 'build-manifest.json'
-export const LATEST_ALIAS_URL = `https://github.com/${REPOSITORY}/releases/latest/download/${INSTALLER_ALIAS_NAME}`
+export const LATEST_ALIAS_URL = latestAssetUrl(INSTALLER_ALIAS_NAME)
 
 function timeout(value = DEFAULT_TIMEOUT_MS) {
   if (!Number.isInteger(value) || value < 1 || value > MAX_TIMEOUT_MS)
@@ -130,8 +131,8 @@ export function verifyReleaseMetadata(release, mode, expected) {
   })
 }
 
-export function verifyAliasRedirect(urls, version) {
-  if (urls[0] !== LATEST_ALIAS_URL || urls[1] !== assetUrl(version, INSTALLER_ALIAS_NAME))
+export function verifyAliasRedirect(urls, version, name = INSTALLER_ALIAS_NAME) {
+  if (urls[0] !== latestAssetUrl(name) || urls[1] !== assetUrl(version, name))
     throw new Error('Public latest alias did not redirect to the expected release')
 }
 
@@ -445,6 +446,17 @@ export async function verifyRemote(
       if (verified.files[asset.name].size !== asset.size)
         throw new Error(`Downloaded asset differs from GitHub metadata: ${asset.name}`)
     if (mode === 'remote-public') {
+      const latestManifest = await request(latestAssetUrl(MANIFEST_NAME), {
+        maxBytes: verified.files[MANIFEST_NAME].size,
+        timeoutMs,
+      })
+      verifyAliasRedirect(latestManifest.urls, expected.version, MANIFEST_NAME)
+      verifyReleaseManifest(
+        latestManifest.bytes,
+        await readFile(join(directory, SIGNATURE_NAME), 'utf8'),
+        publicKey,
+        expected,
+      )
       const latestAlias = join(directory, 'latest-alias.dmg')
       const result = await request(LATEST_ALIAS_URL, {
         destination: latestAlias,
@@ -506,7 +518,7 @@ local: after signing, verify signed assets and read-only mounted DMG against App
 local-unsigned: verify build-manifest.json, ZIP/DMG and mounted DMG against App; no key, signature or alias.
 assets: verify signed five-asset directory only; no App or mounting required.
 remote-draft: verify draft metadata/tag and all five assets downloaded with gh.
-remote-public: query metadata through authenticated gh API; verify all assets and the fixed alias using unauthenticated HTTPS.
+remote-public: query metadata through authenticated gh API; verify all assets and the latest manifest and DMG links using unauthenticated HTTPS.
 Signed modes trust only build/update-public-key.json; no private key or App launch is needed.
 Success prints a JSON report; any failure exits nonzero. Remote temporary files are removed.`)
     return

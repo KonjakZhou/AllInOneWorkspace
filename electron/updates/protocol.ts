@@ -73,6 +73,9 @@ export function assetUrl(version: string, name: string) {
   if (!STABLE.test(version) || !/^[A-Za-z0-9 ._-]+$/.test(name)) throw new Error('无效的更新地址')
   return `https://github.com/${REPOSITORY}/releases/download/v${version}/${encodeURIComponent(name)}`
 }
+export function latestAssetUrl(name: string) {
+  return `https://github.com/${REPOSITORY}/releases/latest/download/${encodeURIComponent(name)}`
+}
 export function releaseUrl(version?: string) {
   return `https://github.com/${REPOSITORY}/releases${version && STABLE.test(version) ? `/tag/v${version}` : ''}`
 }
