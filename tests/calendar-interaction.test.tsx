@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CalendarEventRow } from '../src/widgets/feishu-calendar/event-row'
 
@@ -42,8 +42,26 @@ it('removes hover details immediately on leaving or blurring, without overlappin
   expect(screen.getByRole('tooltip').textContent).toContain('日程 B')
   fireEvent.mouseLeave(second)
   expect(screen.queryByRole('tooltip')).toBeNull()
-  fireEvent.focus(first)
+
+  fireEvent.click(first)
   expect(screen.getByRole('tooltip').textContent).toContain('日程 A')
+  fireEvent.mouseLeave(first)
+  // Dispatch focus without matching :focus-visible, as when Chromium restores pointer focus.
+  fireEvent.focus(first)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+
+  act(() => first.focus())
+  expect(screen.getByRole('tooltip').textContent).toContain('日程 A')
+
+  // Window deactivation dispatches blur but retains the DOM's active element.
   fireEvent.blur(first)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+  fireEvent.focus(first)
+  expect(screen.queryByRole('tooltip')).toBeNull()
+
+  act(() => first.blur())
+  act(() => first.focus())
+  expect(screen.getByRole('tooltip').textContent).toContain('日程 A')
+  act(() => first.blur())
   expect(screen.queryByRole('tooltip')).toBeNull()
 })

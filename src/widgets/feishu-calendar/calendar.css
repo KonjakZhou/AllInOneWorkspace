@@ -191,8 +191,8 @@
 }
 .calendar-event-details {
   position: fixed;
-  pointer-events: none;
   z-index: 1000;
+  user-select: text;
   width: min(320px, calc(100vw - 24px));
   max-height: min(360px, calc(100vh - 24px));
   overflow: auto;
