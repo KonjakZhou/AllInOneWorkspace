@@ -1,6 +1,13 @@
 import { open, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { MAX_METADATA, type UpdateManifest } from './protocol'
+import {
+  assetUrl,
+  latestAssetUrl,
+  MANIFEST_NAME,
+  MAX_METADATA,
+  STABLE,
+  type UpdateManifest,
+} from './protocol'
 export class UpdateHttpError extends Error {
   constructor(
     message: string,
@@ -18,7 +25,6 @@ export function allowedUrl(value: string) {
     !url.password &&
     !url.port &&
     [
-      'api.github.com',
       'github.com',
       'release-assets.githubusercontent.com',
       'objects.githubusercontent.com',
@@ -30,18 +36,20 @@ export class UpdateHttp {
     private request: typeof fetch = fetch,
     private now = Date.now,
   ) {}
-  private async response(url: string, signal: AbortSignal) {
+  private async response(
+    url: string,
+    signal: AbortSignal,
+    onFirstRedirect?: (target: string) => void,
+  ) {
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (!allowedUrl(url)) throw new Error('拒绝不受信任的更新下载地址')
       const response = await this.request(url, {
         signal,
         redirect: 'manual',
+        credentials: 'omit',
         headers: {
           'User-Agent': 'AllInOneWorkspace-Updater',
-          Accept:
-            new URL(url).hostname === 'api.github.com'
-              ? 'application/vnd.github+json'
-              : 'application/octet-stream',
+          Accept: 'application/octet-stream',
         },
       })
       if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -49,6 +57,7 @@ export class UpdateHttp {
         await response.body?.cancel()
         if (!location) throw new Error('更新下载重定向无效')
         url = new URL(location, url).href
+        if (redirects === 0) onFirstRedirect?.(url)
         continue
       }
       if (!response.ok) {
@@ -75,8 +84,24 @@ export class UpdateHttp {
     }
     throw new Error('更新下载重定向过多')
   }
+  async latestManifest(signal: AbortSignal) {
+    let version: string | undefined
+    const response = await this.response(latestAssetUrl(MANIFEST_NAME), signal, (target) => {
+      const candidate = new URL(target).pathname.split('/').at(-2)?.slice(1)
+      if (!candidate || !STABLE.test(candidate) || target !== assetUrl(candidate, MANIFEST_NAME))
+        throw new Error('最新更新清单未指向有效的正式版本')
+      version = candidate
+    })
+    if (!version) {
+      await response.body?.cancel()
+      throw new Error('最新更新清单未指向有效的正式版本')
+    }
+    return { bytes: await this.readBytes(response, MAX_METADATA), version }
+  }
   async bytes(url: string, signal: AbortSignal, limit = MAX_METADATA) {
-    const response = await this.response(url, signal)
+    return this.readBytes(await this.response(url, signal), limit)
+  }
+  private async readBytes(response: Response, limit: number) {
     if (!response.body) throw new Error('更新服务返回空内容')
     if (Number(response.headers.get('content-length')) > limit) {
       await response.body.cancel()

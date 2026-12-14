@@ -56,7 +56,7 @@ pnpm release:keygen
 
    命令验证工作区、标签、远端仓库、远端标签提交、清单签名及全部资产摘要，重新生成并校验固定名 DMG，再上传五个必需附件到草稿，并核对附件大小。重复执行仅更新同版本草稿；不会覆盖已经公开的正式版。
 
-6. 打开脚本输出的 GitHub 草稿链接，检查发布说明及附件。若用户只要求草稿，在此交付；已授权正式发布时继续执行下一节。保持 `v<版本号>` 的标签格式，不勾选预发布，并将其设为最新正式版。客户端使用 GitHub `releases/latest`，不按提交时间或默认分支自动更新。
+6. 打开脚本输出的 GitHub 草稿链接，检查发布说明及附件。若用户只要求草稿，在此交付；已授权正式发布时继续执行下一节。保持 `v<版本号>` 的标签格式，不勾选预发布，并将其设为最新正式版。客户端使用 GitHub 的固定清单下载链接 `releases/latest/download/update-mac-arm64.json`，不按提交时间或默认分支自动更新。
 
 若打包后修改了源码或版本号，必须重新提交、打包。不得替换正式 Release 中的同名资产；修复时提升版本号发布。
 
@@ -72,8 +72,8 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 完成后核验：
 
 1. `gh release view "v${version}" --repo KonjakZhou/AllInOneWorkspace --json url,isDraft,isPrerelease,tagName,assets`，确认正式状态、正确标签及完整附件。
-2. `gh api repos/KonjakZhou/AllInOneWorkspace/releases/latest`，确认客户端可发现此标签。未公开的草稿不能作为自动更新基线。
-3. 从公开下载地址读取清单、签名及安装包，用仓库公钥验证清单并核对下载包大小和 SHA-256。另通过 README 的固定最新下载链接下载 DMG，确认重定向到本次版本，且大小、SHA-256 与签名清单的版本 DMG 一致。不要只凭网页上的文件名确认成功。
+2. `gh api repos/KonjakZhou/AllInOneWorkspace/releases/latest`，确认 GitHub 将此标签标为最新正式版。未公开的草稿不能作为自动更新基线。
+3. 运行 `node scripts/verify-release.mjs remote-public` 核验公开附件，包括客户端使用的[固定清单链接](https://github.com/KonjakZhou/AllInOneWorkspace/releases/latest/download/update-mac-arm64.json)和 README 的固定 DMG 链接。确认两者均重定向到本次版本，用同版本的签名验证清单，并核对安装包大小和 SHA-256。不要只凭网页上的文件名确认成功。
 4. 使用隔离账号验证旧版发现新版、下载、确认重启、原数据保留。1.0.0 不含更新器，必须手动安装 1.1.0 或更高基线；其安装不能充当自动升级验证。
 5. 报告 Release 链接、版本与提交、必需附件、测试结果和仍未验证的条件。区分“本地已构建”“草稿已上传”“正式已发布”，不得混用。
 
@@ -125,7 +125,7 @@ gh release edit "v${version}" --repo KonjakZhou/AllInOneWorkspace --draft=false 
 5. `scripts/sign-ci-release.mjs` 临时恢复原私钥，调用 `release.mjs sign` 校验构建记录、提交、版本及摘要后签名，生成固定名 DMG，最后删除私钥。
 6. `scripts/verify-release.mjs assets` 在发布 runner 核验签名及五个附件。手动本地发布仍可用 `local` 同时核验签名和 App/DMG。
 7. `pnpm release` 创建/更新草稿，上传五个附件；`verify-release.mjs remote-draft` 重新下载并验证签名与摘要；草稿附件集合必须恰好为五个允许的文件，额外附件也会阻止发布。
-8. 再次检查已发布版本和源码关系，通过后正式发布并设为 latest。最后 `verify-release.mjs remote-public` 通过带认证的 `gh api` 读取版本、标签和 latest 元数据，使用完全不带 Token/Cookie 的独立客户端验证全部公开附件及 README 固定入口。该步骤必须传入内置 `GH_TOKEN`，避免 runner 共享出口 IP 的匿名 API 配额耗尽；Token 不传给 GitHub 下载地址或 CDN。整个过程在同一工作流内，不依赖 token 创建的标签触发另一个工作流。
+8. 再次检查已发布版本和源码关系，通过后正式发布并设为 latest。最后 `verify-release.mjs remote-public` 通过带认证的 `gh api` 读取版本、标签和 latest 元数据，使用完全不带 Token/Cookie 的独立客户端验证全部公开附件、客户端的固定清单链接及 README 的固定 DMG 链接。该步骤必须传入内置 `GH_TOKEN`，避免 runner 共享出口 IP 的匿名 API 配额耗尽；Token 不传给 GitHub 下载地址或 CDN。整个过程在同一工作流内，不依赖 token 创建的标签触发另一个工作流。
 
 ### 失败与重试
 

@@ -8,6 +8,10 @@ import {
   verifyManifest,
   compareVersions,
   APP_NAME,
+  assetUrl,
+  latestAssetUrl,
+  MANIFEST_NAME,
+  SIGNATURE_NAME,
   systemSupports,
 } from '../electron/updates/protocol'
 import { inspectArchive } from '../electron/updates/archive'
@@ -23,15 +27,14 @@ async function setup() {
   let now = 1800000000000
   const fetcher = vi.fn(async (input: string | URL | Request) => {
     const url = String(input)
-    if (url.endsWith('/latest'))
-      return Response.json({
-        tag_name: 'v' + fixture.manifest.version,
-        draft: false,
-        prerelease: false,
-      })
-    if (url.endsWith('.json.sig')) return new Response(fixture.encode().signature)
-    if (url.endsWith('.json')) return new Response(new Uint8Array(fixture.encode().bytes))
-    return new Response(new Uint8Array(fixture.archive))
+    const { version, zip } = fixture.manifest
+    if (url === latestAssetUrl(MANIFEST_NAME))
+      return Response.redirect(assetUrl(version, MANIFEST_NAME))
+    if (url === assetUrl(version, SIGNATURE_NAME)) return new Response(fixture.encode().signature)
+    if (url === assetUrl(version, MANIFEST_NAME))
+      return new Response(new Uint8Array(fixture.encode().bytes))
+    if (url === assetUrl(version, zip.name)) return new Response(new Uint8Array(fixture.archive))
+    throw new Error(`Unexpected update request: ${url}`)
   })
   const options = {
     directory,
@@ -110,6 +113,7 @@ describe('signed update protocol and archive validation', () => {
     for (const url of [
       'http://github.com/file',
       'https://github.com.evil.test/file',
+      'https://api.github.com/repos/KonjakZhou/AllInOneWorkspace/releases/latest',
       'https://user:password@github.com/file',
       'https://github.com:444/file',
     ])
@@ -117,6 +121,38 @@ describe('signed update protocol and archive validation', () => {
   })
 })
 describe('update service', () => {
+  it('pins the signature and ZIP to the manifest release if latest moves during a check', async () => {
+    const s = await setup()
+    try {
+      const original = s.fetcher.getMockImplementation()!
+      const version = s.fixture.manifest.version
+      const signed = s.fixture.encode()
+      const { name } = s.fixture.manifest.zip
+      s.fetcher.mockImplementation(async (input) => {
+        if (String(input) === assetUrl(version, MANIFEST_NAME)) {
+          // The current alias now points to a different release, but the old
+          // release's assets are still available.
+          s.fixture.manifest.version = '1.3.0'
+          return new Response(new Uint8Array(signed.bytes))
+        }
+        if (String(input) === assetUrl(version, SIGNATURE_NAME))
+          return new Response(signed.signature)
+        if (String(input) === assetUrl(version, name))
+          return new Response(new Uint8Array(s.fixture.archive))
+        return original(input)
+      })
+      await s.service.check()
+      expect(s.service.getState()).toMatchObject({ phase: 'ready', version })
+      expect(s.fetcher.mock.calls.map(([url]) => url)).toEqual([
+        latestAssetUrl(MANIFEST_NAME),
+        assetUrl(version, MANIFEST_NAME),
+        assetUrl(version, SIGNATURE_NAME),
+        assetUrl(version, name),
+      ])
+    } finally {
+      s.service.dispose()
+    }
+  })
   it.each(['All In One Workspace', 'All.In.One.Workspace', 'all-in-one-workspace'])(
     'downloads signed %s filenames while preserving the App bundle name',
     async (prefix) => {
@@ -172,20 +208,49 @@ describe('update service', () => {
       s.fixture.manifest.version = version
       await s.service.check()
       expect(s.service.getState().phase).toBe('current')
-      expect(s.fetcher).toHaveBeenCalledTimes(1)
+      expect(s.fetcher.mock.calls.map(([url]) => url)).toEqual([
+        latestAssetUrl(MANIFEST_NAME),
+        assetUrl(version, MANIFEST_NAME),
+        assetUrl(version, SIGNATURE_NAME),
+      ])
     }
     const s = await setup()
-    s.fetcher.mockResolvedValueOnce(Response.json({ tag_name: 'v1.3.0-beta', prerelease: true }))
+    s.fetcher.mockResolvedValueOnce(
+      Response.redirect(assetUrl('1.3.0', MANIFEST_NAME).replace('v1.3.0/', 'v1.3.0-beta/')),
+    )
     await s.service.check()
     expect(s.service.getState().phase).toBe('error')
+    expect(s.fetcher).toHaveBeenCalledTimes(1)
   })
-  it('handles an empty release repository and rejects a newer system requirement', async () => {
+  it('does not trust an unverified or inconsistently tagged manifest, even for the current version', async () => {
+    const s = await setup()
+    s.fixture.manifest.version = '1.1.0'
+    const signed = s.fixture.encode()
+    for (const [signature, message] of [
+      [updateFixture().encode().signature, '签名校验失败'],
+      [signed.signature, '发布版本与签名清单不一致'],
+    ]) {
+      s.fetcher
+        .mockResolvedValueOnce(Response.redirect(assetUrl('1.2.0', MANIFEST_NAME)))
+        .mockResolvedValueOnce(new Response(new Uint8Array(signed.bytes)))
+        .mockResolvedValueOnce(new Response(signature))
+      await s.service.check()
+      expect(s.service.getState()).toMatchObject({
+        phase: 'error',
+        message: expect.stringContaining(message),
+        checkedAt: undefined,
+      })
+      s.advance(60001)
+    }
+    expect(s.fetcher).toHaveBeenCalledTimes(6)
+  })
+  it('reports missing update metadata and rejects a newer system requirement', async () => {
     const s = await setup()
     s.fetcher.mockResolvedValueOnce(new Response('', { status: 404 }))
     await s.service.check()
     expect(s.service.getState()).toMatchObject({
-      phase: 'current',
-      message: 'GitHub 暂无正式发布版本',
+      phase: 'error',
+      message: '更新服务暂时不可用（404）',
     })
     s.advance(60001)
     s.fixture.manifest.minimumSystemVersion = '99.0'
@@ -262,11 +327,11 @@ it('remembers provider cooldown across restarts before the first successful chec
   s.service.dispose()
 })
 
-it('forgets a package when a successful latest-release check withdraws it', async () => {
+it('forgets a package when the verified latest version no longer offers an update', async () => {
   const s = await setup()
   await s.service.check()
   s.advance(61000)
-  s.fetcher.mockResolvedValueOnce(new Response('', { status: 404 }))
+  s.fixture.manifest.version = '1.1.0'
   await s.service.check()
   expect(s.service.getState().phase).toBe('current')
   await expect(access(s.service.archive)).rejects.toThrow()

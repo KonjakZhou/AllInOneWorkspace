@@ -22,6 +22,7 @@ import {
   REPOSITORY,
   SIGNATURE_NAME,
   assetUrl,
+  latestAssetUrl,
   sha256,
 } from '../electron/updates/protocol'
 import { updateFixture } from './update-fixtures'
@@ -545,13 +546,12 @@ describe('remote release orchestration', () => {
         const name = url.split('/').at(-1)!
         const bytes = f.files[name]
         expect(options.maxBytes).toBe(bytes.length)
+        const urls = url === latestAssetUrl(name) ? [url, assetUrl(expected.version, name)] : [url]
+        if (!options.destination) return { urls, bytes }
         const path = options.destination!
         if (!seenDirectories.includes(dirname(path))) seenDirectories.push(dirname(path))
         await writeFile(path, bytes)
-        return {
-          urls:
-            url === verifier.LATEST_ALIAS_URL ? [url, assetUrl(expected.version, alias)] : [url],
-        }
+        return { urls }
       },
     )
     const settings = { expected, publicKey: f.publicKey, timeoutMs: 1000 }
@@ -626,6 +626,9 @@ describe('remote release orchestration', () => {
     ).toHaveLength(2)
     expect(r.request.mock.calls.every(([url]) => new URL(url).hostname === 'github.com')).toBe(true)
     expect(r.request.mock.calls.filter(([, options]) => options.destination)).toHaveLength(6)
+    expect(
+      r.request.mock.calls.filter(([, options]) => !options.destination).map(([url]) => url),
+    ).toEqual([latestAssetUrl(MANIFEST_NAME)])
     await expect(readdir(r.seenDirectories[0])).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -639,40 +642,49 @@ describe('remote release orchestration', () => {
     expect(r.request).not.toHaveBeenCalled()
   })
 
-  it.each(['stale latest', 'stale alias redirect', 'corrupt latest alias', 'latest changed'])(
-    'rejects %s after publication',
-    async (scenario) => {
-      const r = remoteFixture()
-      r.f.metadata.isDraft = false
-      const original = r.request.getMockImplementation()!
-      const originalRun = r.run.getMockImplementation()!
-      let latestReads = 0
-      r.run.mockImplementation(async (command, args, options) => {
-        const response = await originalRun(command, args, options)
-        if (args[1].endsWith('/releases/latest')) {
-          latestReads++
-          if (scenario === 'stale latest' || (scenario === 'latest changed' && latestReads === 2)) {
-            return JSON.stringify({ ...JSON.parse(response), tag_name: 'v1.1.9' })
-          }
+  it.each([
+    'stale latest',
+    'stale alias redirect',
+    'corrupt latest alias',
+    'stale latest manifest redirect',
+    'corrupt latest manifest',
+    'latest changed',
+  ])('rejects %s after publication', async (scenario) => {
+    const r = remoteFixture()
+    r.f.metadata.isDraft = false
+    const original = r.request.getMockImplementation()!
+    const originalRun = r.run.getMockImplementation()!
+    let latestReads = 0
+    r.run.mockImplementation(async (command, args, options) => {
+      const response = await originalRun(command, args, options)
+      if (args[1].endsWith('/releases/latest')) {
+        latestReads++
+        if (scenario === 'stale latest' || (scenario === 'latest changed' && latestReads === 2)) {
+          return JSON.stringify({ ...JSON.parse(response), tag_name: 'v1.1.9' })
         }
-        return response
-      })
-      r.request.mockImplementation(async (url, options) => {
-        const response = await original(url, options)
-        if (url === verifier.LATEST_ALIAS_URL) {
-          if (scenario === 'stale alias redirect') return { urls: [url, assetUrl('1.1.9', alias)] }
-          if (scenario === 'corrupt latest alias')
-            await writeFile(options.destination!, Buffer.alloc(r.f.files[alias].length))
-        }
-        return response
-      })
-      await expect(
-        verifier.verifyRemote({ ...r.settings, mode: 'remote-public' }, r),
-      ).rejects.toThrow()
-      for (const path of r.seenDirectories)
-        await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
-    },
-  )
+      }
+      return response
+    })
+    r.request.mockImplementation(async (url, options) => {
+      const response = await original(url, options)
+      if (url === verifier.LATEST_ALIAS_URL) {
+        if (scenario === 'stale alias redirect') return { urls: [url, assetUrl('1.1.9', alias)] }
+        if (scenario === 'corrupt latest alias')
+          await writeFile(options.destination!, Buffer.alloc(r.f.files[alias].length))
+      }
+      if (url === latestAssetUrl(MANIFEST_NAME)) {
+        if (scenario === 'stale latest manifest redirect')
+          return { ...response, urls: [url, assetUrl('1.1.9', MANIFEST_NAME)] }
+        if (scenario === 'corrupt latest manifest') return { ...response, bytes: Buffer.from('{}') }
+      }
+      return response
+    })
+    await expect(
+      verifier.verifyRemote({ ...r.settings, mode: 'remote-public' }, r),
+    ).rejects.toThrow()
+    for (const path of r.seenDirectories)
+      await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 })
 
 describe('bounded unauthenticated public requests', () => {

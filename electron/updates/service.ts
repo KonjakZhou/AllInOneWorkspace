@@ -6,12 +6,9 @@ import { atomicWrite, hashFile, readLimited } from './files'
 import {
   assetUrl,
   compareVersions,
-  MANIFEST_NAME,
   MAX_METADATA,
-  REPOSITORY,
   releaseUrl,
   SIGNATURE_NAME,
-  STABLE,
   systemSupports,
   verifyManifest,
   type UpdateManifest,
@@ -254,36 +251,16 @@ export class UpdateService {
       message: this.options.installationReason,
     })
     const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(30000)])
-    let release: { tag_name?: string; draft?: boolean; prerelease?: boolean }
-    try {
-      release = JSON.parse(
-        (
-          await this.http.bytes(
-            `https://api.github.com/repos/${REPOSITORY}/releases/latest`,
-            signal,
-          )
-        ).toString(),
-      )
-    } catch (error) {
-      if (!(error instanceof UpdateHttpError) || error.status !== 404) throw error
-      release = {}
-    }
-    const version = release.tag_name?.replace(/^v/, '')
-    if (
-      version &&
-      (release.draft ||
-        release.prerelease ||
-        release.tag_name !== `v${version}` ||
-        !STABLE.test(version))
-    )
-      throw new Error('线上正式版本格式无效')
-    if (version && compareVersions(version, this.options.version) > 0) {
-      const bytes = await this.http.bytes(assetUrl(version, MANIFEST_NAME), signal)
-      const signature = (await this.http.bytes(assetUrl(version, SIGNATURE_NAME), signal, 256))
-        .toString()
-        .trim()
-      const manifest = verifyManifest(bytes, signature, this.options.publicKey)
-      if (manifest.version !== version) throw new Error('发布版本与签名清单不一致')
+    const { bytes, version: releaseVersion } = await this.http.latestManifest(signal)
+    // The latest alias can move during this check. Fetch the signature from the
+    // same release tag as the manifest, and use only the verified version.
+    const signature = (await this.http.bytes(assetUrl(releaseVersion, SIGNATURE_NAME), signal, 256))
+      .toString()
+      .trim()
+    const manifest = verifyManifest(bytes, signature, this.options.publicKey)
+    const { version } = manifest
+    if (version !== releaseVersion) throw new Error('发布版本与签名清单不一致')
+    if (compareVersions(version, this.options.version) > 0) {
       this.validateCompatibility(manifest)
       const same =
         this.manifest?.zip.sha256 === manifest.zip.sha256 &&
@@ -306,7 +283,7 @@ export class UpdateService {
         phase: 'current',
         version: undefined,
         releaseUrl: releaseUrl(),
-        message: version ? '当前已是最新版本' : 'GitHub 暂无正式发布版本',
+        message: '当前已是最新版本',
       })
     }
     this.checkedAt = this.now()
