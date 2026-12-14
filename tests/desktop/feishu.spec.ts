@@ -74,7 +74,7 @@ async function injectMocks() {
       if (url.endsWith('/oauth/v1/device_authorization')) {
         const scopes = new URLSearchParams(String(init?.body)).get('scope')?.split(' ').sort()
         const allowed = [
-          'calendar:calendar.calendar:readonly',
+          'calendar:calendar:read',
           'calendar:calendar.event:read',
           'contact:user.base:readonly',
           'offline_access',
@@ -190,7 +190,7 @@ async function authorize() {
   )
   const state = new URL(url).searchParams.get('state')!
   expect(new URL(url).searchParams.get('scope')?.split(' ')).toEqual([
-    'calendar:calendar.calendar:readonly',
+    'calendar:calendar:read',
     'calendar:calendar.event:read',
     'contact:user.base:readonly',
     'offline_access',

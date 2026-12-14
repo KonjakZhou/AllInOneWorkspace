@@ -70,7 +70,7 @@ describe('official app registration and device authorization', () => {
       `Basic ${Buffer.from(`${config.appId}:${config.appSecret}`).toString('base64')}`,
     )
     expect((request.mock.calls[0][1]!.body as URLSearchParams).get('scope')?.split(' ')).toEqual([
-      'calendar:calendar.calendar:readonly',
+      'calendar:calendar:read',
       'calendar:calendar.event:read',
       'contact:user.base:readonly',
       'offline_access',

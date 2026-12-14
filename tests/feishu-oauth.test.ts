@@ -31,7 +31,7 @@ describe('loopback OAuth state and lifecycle', () => {
       state = auth.searchParams.get('state')!
     expect(auth.origin).toBe('https://accounts.feishu.cn')
     expect(auth.searchParams.get('scope')?.split(' ')).toEqual([
-      'calendar:calendar.calendar:readonly',
+      'calendar:calendar:read',
       'calendar:calendar.event:read',
       'contact:user.base:readonly',
       'offline_access',
