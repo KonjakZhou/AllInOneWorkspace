@@ -420,7 +420,13 @@ test('calendar shows relative tags and hover details with rooms, keyboard access
   await page.screenshot({ path: 'test-results/feishu-calendar-details.png' })
   await page.mouse.move(5, 5)
   await expect(detail).toHaveCount(0)
-  await row.focus()
+  const firstRow = card.locator('.calendar-event').first()
+  await firstRow.scrollIntoViewIfNeeded()
+  await card
+    .locator('.calendar-scroll')
+    .evaluate((element) => element.focus({ preventScroll: true }))
+  await page.keyboard.press('Tab')
+  await expect(firstRow).toBeFocused()
   await expect(detail).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(detail).toHaveCount(0)
@@ -438,6 +444,77 @@ test('calendar shows relative tags and hover details with rooms, keyboard access
   await page.getByRole('button', { name: '应用设置' }).click()
   await expect(detail).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('calendar details stay open across the gap and allow copying selected text', async () => {
+  await add()
+  const complete = await authorize()
+  await complete()
+  await page.getByRole('button', { name: '关闭对话框' }).click()
+  const card = page.getByRole('article', { name: '飞书日历', exact: true })
+  const row = card.locator('.calendar-event.is-next')
+  const detail = page.getByRole('tooltip')
+  const roomName = '上海 · 浦江会议室'
+
+  for (const [width, height] of [
+    [1280, 800],
+    [1100, 720],
+  ]) {
+    await app.evaluate(
+      ({ BrowserWindow }, size) => {
+        BrowserWindow.getAllWindows()[0].setSize(size[0], size[1])
+      },
+      [width, height],
+    )
+    await row.click()
+    await expect(detail).toBeVisible()
+    const anchor = (await row.boundingBox())!
+    const panel = (await detail.boundingBox())!
+    const right = anchor.x + anchor.width
+    const overlapTop = Math.max(anchor.y, panel.y)
+    const overlapBottom = Math.min(anchor.y + anchor.height, panel.y + panel.height)
+    expect(panel.x).toBeGreaterThan(right)
+    expect(overlapBottom).toBeGreaterThan(overlapTop)
+    const y = (overlapTop + overlapBottom) / 2
+    await page.mouse.move(right - 2, y)
+    await page.mouse.move((right + panel.x) / 2, y)
+    await expect(detail).toContainText('下一场 · 设计评审')
+    await page.mouse.move(panel.x + 3, y)
+    await expect(detail).toBeVisible()
+
+    const room = detail.getByText(roomName, { exact: true })
+    const position = await room.evaluate((element) => {
+      const range = document.createRange()
+      range.selectNodeContents(element)
+      const rect = range.getBoundingClientRect()
+      document.addEventListener(
+        'copy',
+        (event) => {
+          // Verify the copy action without replacing the system clipboard.
+          event.preventDefault()
+          element.setAttribute('data-copied-text', document.getSelection()?.toString() ?? '')
+        },
+        { once: true },
+      )
+      return { start: rect.left - 1, end: rect.right + 1, y: (rect.top + rect.bottom) / 2 }
+    })
+    await page.mouse.move(position.start, position.y)
+    await page.mouse.down()
+    await page.mouse.move(position.end, position.y, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(() => page.evaluate(() => document.getSelection()?.toString())).toBe(roomName)
+    await page.keyboard.press('Meta+c')
+    await expect(room).toHaveAttribute('data-copied-text', roomName)
+
+    await page.mouse.move(5, 5)
+    await expect(detail).toHaveCount(0)
+    await row.hover()
+    await expect(detail).toContainText('下一场 · 设计评审')
+    await page.mouse.move(right - 2, anchor.y + anchor.height + 2)
+    await expect(detail.filter({ hasText: '下一场 · 设计评审' })).toHaveCount(0)
+    await page.mouse.move(5, 5)
+    await expect(detail).toHaveCount(0)
+  }
 })
 
 test('overview celebrates no remaining events today while keeping tomorrow in its own group', async () => {
