@@ -12,13 +12,13 @@ import {
   jsonRequest,
   maxBodyText,
   previewText,
-  type OAuthCredential,
+  type FeishuCredential,
   type Folder,
   type Provider,
   type Token,
 } from './provider'
 
-type Feishu = OAuthCredential<'feishu'>
+type Feishu = FeishuCredential
 export const feishuMailScopes = [
   'mail:user_mailbox:readonly',
   'mail:user_mailbox.message:readonly',

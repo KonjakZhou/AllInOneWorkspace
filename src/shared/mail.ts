@@ -34,7 +34,15 @@ const imapFields = {
   sentPath: z.string().min(1).max(1024).optional(),
 }
 export const connectSchema = z.union([
-  z.object({ provider: z.literal('gmail'), reconnect: mailIdSchema.optional() }),
+  z.object({
+    provider: z.literal('gmail'),
+    reconnect: mailIdSchema.optional(),
+    email: z.email(),
+    ...imapFields,
+    password: imapFields.password
+      .transform((value) => value.replace(/\s+/gu, ''))
+      .pipe(z.string().regex(/^[a-z0-9]{16}$/i)),
+  }),
   z.object({
     provider: z.literal('feishu'),
     method: z.literal('imap'),
@@ -83,8 +91,7 @@ export type MailAccount = {
 }
 export type MailState = {
   accounts: MailAccount[]
-  gmailConfigured: boolean
-  setup: { provider: MailProvider; code?: string; url?: string } | null
+  setup: { code?: string; url?: string } | null
 }
 export type MailPage = {
   items: MailSummary[]
@@ -108,12 +115,11 @@ export const mailSetupGuides = {
     'https://open.feishu.cn/document/server-docs/application-scope/introduction?lang=zh-CN',
   netease:
     'https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b',
-  gmail: 'https://developers.google.cn/workspace/guides/create-credentials?hl=zh-cn#desktop-app',
+  gmail: 'https://myaccount.google.com/apppasswords',
 } as const
 export type MailSetupGuide = keyof typeof mailSetupGuides
 export interface MailAPI {
   state(): Promise<MailState>
-  importGoogle(): Promise<boolean>
   openSetupGuide(guide: MailSetupGuide): Promise<void>
   connect(input: MailConnect): Promise<ConnectResult>
   cancel(): Promise<void>

@@ -6,7 +6,13 @@ import { MAIL_POLICY } from '../../src/shared/mail-policy'
 import { mailIdSchema, summarySchema, type MailRef, type MailSummary } from '../../src/shared/mail'
 import type { Encryption } from '../feishu/vault'
 import { JsonFiles } from '../storage/json-files'
-import { MailError, registrySchema, type MailRegistry, type RangeResult } from './provider'
+import {
+  MailError,
+  registrySchema,
+  storedRegistrySchema,
+  type MailRegistry,
+  type RangeResult,
+} from './provider'
 
 const PAGE_BYTES = MAIL_POLICY.diskEntryBytes
 const pageSchema = z.object({
@@ -54,18 +60,32 @@ export class MailStorage {
   }
 
   async load(workspace: string): Promise<MailRegistry> {
+    let stored: z.infer<typeof storedRegistrySchema>
     try {
-      return registrySchema.parse(await this.decrypt(this.vault(workspace), 4 * PAGE_BYTES))
+      stored = storedRegistrySchema.parse(await this.decrypt(this.vault(workspace), 4 * PAGE_BYTES))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { accounts: [] }
       throw new MailError('无法解密邮箱凭证，请解锁系统钥匙串后重试。')
     }
+    const migrated: string[] = []
+    const accounts = stored.accounts.map((account): MailRegistry['accounts'][number] => {
+      if (account.provider === 'gmail' && 'token' in account) {
+        const { id, email, provider } = account
+        migrated.push(id)
+        return { id, email, provider, needsAppPassword: true }
+      }
+      return account
+    })
+    for (const id of migrated) await this.forget(workspace, id)
+    const registry = { accounts }
+    if (migrated.length || stored.google !== undefined) await this.save(workspace, registry)
+    return registry
   }
 
   async save(workspace: string, registry: MailRegistry) {
     try {
       const path = this.vault(workspace)
-      if (!registry.accounts.length && !registry.google) await rm(path, { force: true })
+      if (!registry.accounts.length) await rm(path, { force: true })
       else await this.encrypt(path, registrySchema.parse(registry), 4 * PAGE_BYTES)
     } catch {
       throw new MailError('无法保存邮箱凭证，请检查系统钥匙串和磁盘权限。')

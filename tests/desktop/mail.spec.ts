@@ -484,14 +484,63 @@ test('邮箱账号弹窗使用 App 内菜单，支持键盘取消与选择必填
   await expect(submit).toBeEnabled()
   await submit.click()
   await expect(folder).toHaveCount(0)
+})
+
+test('Gmail 使用应用专用密码并提供 Google 设置入口', async ({}, testInfo) => {
+  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    const [width, height] = window.getMinimumSize()
+    window.setSize(width, height)
+    const account = {
+      id: '4b5756b3-6ef8-4f02-9fa8-f2be2109d53f',
+      email: 'test@gmail.com',
+      provider: 'gmail',
+    }
+    const state = { accounts: [] as (typeof account)[], setup: null }
+    ipcMain.removeHandler('mail:state')
+    ipcMain.handle('mail:state', () => ({ ok: true, value: state }))
+    ipcMain.removeHandler('mail:connect')
+    ipcMain.handle('mail:connect', (event, workspace, input) => {
+      Reflect.set(globalThis, '__gmailConnect', input)
+      state.accounts = [account]
+      event.sender.send('mail:changed', workspace, { kind: 'accounts' })
+      return { ok: true, value: { connected: true } }
+    })
+  })
+  await page.getByRole('button', { name: '为工作区再添一点可能', exact: true }).click()
+  await page
+    .locator('.library-card')
+    .filter({ has: page.getByRole('heading', { name: '邮箱', exact: true }) })
+    .getByRole('button', { name: '添加', exact: true })
+    .click()
+  const card = page.getByRole('article', { name: '邮箱', exact: true })
+  await card.getByRole('button', { name: '添加邮箱账户' }).click()
+  const dialog = page.getByRole('dialog', { name: '邮箱账号' })
   await choose(dialog, '服务商', 'Gmail')
-  const gmailGuide =
-    'https://developers.google.cn/workspace/guides/create-credentials?hl=zh-cn#desktop-app'
-  const tutorial = dialog.getByRole('link', { name: '查看 Gmail 桌面 OAuth 配置教程' })
-  await expect(tutorial).toHaveAttribute('href', gmailGuide)
-  await tutorial.click()
-  await expect.poll(openedGuide).toBe(gmailGuide)
-  await expect(submit).toBeDisabled()
+  const guide = dialog.getByRole('link', { name: '去 Google 生成应用专用密码' })
+  await expect(guide).toHaveAttribute('href', 'https://myaccount.google.com/apppasswords')
+  await guide.click()
+  await expect
+    .poll(() => app.evaluate(() => (Reflect.get(globalThis, '__mailTest') as { url: string }).url))
+    .toBe('https://myaccount.google.com/apppasswords')
+  const address = dialog.getByLabel('Gmail地址')
+  const password = dialog.getByLabel('应用专用密码')
+  await expect(password).toHaveAttribute('type', 'password')
+  await dialog.screenshot({ path: testInfo.outputPath('gmail-app-password.png') })
+  await address.fill('test@gmail.com')
+  await password.fill('abcd efgh ijkl mnop')
+  await dialog.getByRole('button', { name: '连接邮箱' }).click()
+  const accounts = dialog.getByRole('list', { name: '已连接邮箱' })
+  await expect(accounts).toContainText('test@gmail.com')
+  expect(await app.evaluate(() => Reflect.get(globalThis, '__gmailConnect'))).toMatchObject({
+    provider: 'gmail',
+    email: 'test@gmail.com',
+    password: 'abcd efgh ijkl mnop',
+  })
+  await accounts.getByRole('button', { name: '重新连接' }).click()
+  await expect(address).toBeDisabled()
+  await expect(address).toHaveValue('test@gmail.com')
+  await expect(password).toHaveValue('')
 })
 
 test('前台邮箱卡片每一分钟检查一次，半分钟不发起自动刷新', async () => {
@@ -506,7 +555,7 @@ test('前台邮箱卡片每一分钟检查一次，半分钟不发起自动刷�
     ipcMain.removeHandler('mail:state')
     ipcMain.handle('mail:state', () => ({
       ok: true,
-      value: { accounts: [account], gmailConfigured: false, setup: null },
+      value: { accounts: [account], setup: null },
     }))
     ipcMain.removeHandler('mail:list')
     ipcMain.handle('mail:list', () => {
@@ -568,7 +617,7 @@ test('邮箱卡片的按钮和下拉根据筛选范围内的账号与请求同�
     ipcMain.removeHandler('mail:state')
     ipcMain.handle('mail:state', (_event, workspace: string) => {
       state.workspace = workspace
-      return { ok: true, value: { accounts: state.accounts, gmailConfigured: false, setup: null } }
+      return { ok: true, value: { accounts: state.accounts, setup: null } }
     })
     ipcMain.removeHandler('mail:list')
     ipcMain.handle('mail:list', async (_event, _workspace, _filter, _cursor, refresh) => {
@@ -708,7 +757,7 @@ test('卡片和邮件页在刷新时保留列表，连接故障提示固定在�
     ipcMain.removeHandler('mail:state')
     ipcMain.handle('mail:state', () => ({
       ok: true,
-      value: { accounts: [feishu, netease], gmailConfigured: false, setup: null },
+      value: { accounts: [feishu, netease], setup: null },
     }))
     ipcMain.removeHandler('mail:cached')
     ipcMain.handle('mail:cached', (_e, _workspace, filter: MailFilter) => ({

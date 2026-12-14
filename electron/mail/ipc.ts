@@ -1,5 +1,4 @@
-import { clipboard, dialog, shell, type BrowserWindow } from 'electron'
-import { open } from 'node:fs/promises'
+import { clipboard, shell, type BrowserWindow } from 'electron'
 import {
   connectSchema,
   cursorSchema,
@@ -9,37 +8,8 @@ import {
   refSchema,
   type MailSetupGuide,
 } from '../../src/shared/mail'
-import { googleFileSchema, MailError } from './provider'
+import { MailError } from './provider'
 import type { MailService } from './service'
-
-async function importGoogle(parent: BrowserWindow) {
-  const choice = await dialog.showOpenDialog(parent, {
-    title: '导入 Google 桌面 OAuth 配置',
-    properties: ['openFile'],
-    filters: [{ name: 'OAuth 配置', extensions: ['json'] }],
-  })
-  if (choice.canceled || !choice.filePaths[0]) return null
-  const handle = await open(choice.filePaths[0], 'r')
-  try {
-    const bytes = Buffer.alloc(65537)
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-    if (bytesRead > 65536) throw new MailError('Google OAuth 配置文件过大。')
-    const result = googleFileSchema.safeParse(
-      JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')),
-    )
-    if (!result.success)
-      throw new MailError('请选择从 Google Cloud 下载的桌面应用 OAuth JSON 文件。')
-    return {
-      clientId: result.data.installed.client_id,
-      secret: result.data.installed.client_secret,
-    }
-  } catch (error) {
-    if (error instanceof SyntaxError) throw new MailError('Google OAuth 配置不是有效的 JSON。')
-    throw error
-  } finally {
-    await handle.close()
-  }
-}
 
 export function registerMailHandlers(
   handle: (channel: string, action: (...args: unknown[]) => unknown) => void,
@@ -69,14 +39,6 @@ export function registerMailHandlers(
     })
   }
   register('state', (id) => service.state(id))
-  register('import-google', async (id, _args, parent) => {
-    const config = await importGoogle(parent)
-    if (!config) return false
-    if (parent.isDestroyed() || !(await isActiveAccount(id)))
-      throw new MailError('当前工作区已切换。')
-    await service.importGoogle(id, config)
-    return true
-  })
   register('connect', (id, [input]) => service.connect(id, connectSchema.parse(input)))
   register('setup-guide', async (_id, [guide]) => {
     if (typeof guide !== 'string' || !Object.hasOwn(mailSetupGuides, guide))
