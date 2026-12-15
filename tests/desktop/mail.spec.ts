@@ -543,6 +543,112 @@ test('Gmail 使用应用专用密码并提供 Google 设置入口', async ({}, t
   await expect(password).toHaveValue('')
 })
 
+test('邮箱卡片和详情使用同一时间格式，窄卡片保留时间和已读按钮', async ({}, testInfo) => {
+  const dates = [
+    new Date(2026, 11, 15, 9, 42),
+    new Date(2026, 11, 14, 18, 6),
+    new Date(2026, 10, 16, 15, 0),
+    new Date(2026, 0, 2, 15, 0),
+    new Date(2025, 9, 9, 22, 10),
+  ].map((date) => date.getTime())
+  await page.clock.setFixedTime(new Date(2026, 11, 15, 12))
+  await app.evaluate(({ BrowserWindow, ipcMain }, times) => {
+    BrowserWindow.getAllWindows()[0].setSize(1100, 720)
+    const account = {
+      id: '4b5756b3-6ef8-4f02-9fa8-f2be2109d53f',
+      email: 'test@example.com',
+      provider: 'feishu',
+    }
+    const items = times.map((time, index) => ({
+      account: account.id,
+      id: String(index),
+      subject: index === 0 ? '一封主题很长的邮件，'.repeat(8) : '测试邮件 ' + index,
+      time,
+      from: [{ name: '发件人', email: 'sender@example.com' }],
+      to: [],
+      preview: index === 0 ? '邮件摘要' : '',
+      inbox: true,
+      sent: false,
+      unread: index !== 1 && index !== times.length - 1,
+    }))
+    ipcMain.removeHandler('mail:state')
+    ipcMain.handle('mail:state', () => ({
+      ok: true,
+      value: { accounts: [account], setup: null },
+    }))
+    ipcMain.removeHandler('mail:list')
+    ipcMain.handle('mail:list', () => ({
+      ok: true,
+      value: { items, next: null, issues: [] },
+    }))
+    ipcMain.removeHandler('mail:detail')
+    ipcMain.handle('mail:detail', (_event, _workspace, ref: { id: string }) => ({
+      ok: true,
+      value: { message: items.find(({ id }) => id === ref.id), body: '邮件正文' },
+    }))
+  }, dates)
+  await page.getByRole('button', { name: '为工作区再添一点可能', exact: true }).click()
+  await page
+    .locator('.library-card')
+    .filter({ has: page.getByRole('heading', { name: '邮箱', exact: true }) })
+    .getByRole('button', { name: '添加', exact: true })
+    .click()
+  const card = page.getByRole('article', { name: '邮箱', exact: true })
+  const times = card.locator('.mail-row time')
+  const labels = ['12/15 09:42', '12/14 18:06', '11/16 15:00', '01/02 15:00', '25/10/09 22:10']
+  await expect(times).toHaveText(labels)
+  await expect(times.first()).toHaveAttribute('datetime', new Date(dates[0]).toISOString())
+  await expect(times.last()).toHaveAttribute('title', '2025/10/09 22:10')
+
+  const initialWidth = (await card.boundingBox())!.width
+  await page.getByRole('button', { name: '编辑布局', exact: true }).click()
+  const resize = card.locator('..').locator('.react-resizable-handle')
+  await resize.hover()
+  const box = (await resize.boundingBox())!
+  await page.mouse.move(box.x + 12, box.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(box.x - 240, box.y + 12, { steps: 15 })
+  await page.mouse.up()
+  await page.getByRole('button', { name: '完成编辑' }).click()
+  await expect.poll(async () => (await card.boundingBox())!.width).toBeLessThan(initialWidth)
+
+  const geometry = await card.evaluate((node) => {
+    const [unread, read] = node.querySelectorAll('.mail-row')
+    const subject = unread.querySelector('.mail-row-subject')!
+    const time = unread.querySelector('time')!.getBoundingClientRect()
+    return {
+      truncated: subject.scrollWidth > subject.clientWidth,
+      subjectRight: subject.getBoundingClientRect().right,
+      timeLeft: time.left,
+      timeRight: time.right,
+      actionLeft: unread.querySelector('.icon-button')!.getBoundingClientRect().left,
+      readTimeRight: read.querySelector('time')!.getBoundingClientRect().right,
+    }
+  })
+  expect(geometry.truncated).toBe(true)
+  expect(geometry.subjectRight).toBeLessThan(geometry.timeLeft)
+  expect(geometry.timeRight).toBeLessThan(geometry.actionLeft)
+  expect(geometry.timeRight).toBeCloseTo(geometry.readTimeRight)
+  const [earlier, padded, priorYear] = await times.evaluateAll((elements) =>
+    elements.slice(2).map((element) => {
+      const { right, width } = element.getBoundingClientRect()
+      return { right, width }
+    }),
+  )
+  expect(earlier.right).toBeCloseTo(padded.right)
+  expect(earlier.width).toBeCloseTo(padded.width)
+  expect(priorYear.right).toBeCloseTo(padded.right)
+  await times.last().scrollIntoViewIfNeeded()
+  await card.screenshot({ path: testInfo.outputPath('mail-card-timestamp.png') })
+
+  await card.locator('.mail-row-main').last().click()
+  const mail = page.locator('.mail-page')
+  await expect(mail.getByRole('region', { name: '邮件列表' }).locator('time')).toHaveText(labels)
+  await expect(mail.getByRole('region', { name: '邮件详情' }).locator('time')).toHaveText(
+    labels.at(-1)!,
+  )
+})
+
 test('前台邮箱卡片每一分钟检查一次，半分钟不发起自动刷新', async () => {
   await app.evaluate(({ ipcMain }) => {
     const account = {

@@ -13,7 +13,7 @@ import {
   type MailView,
 } from '../shared/mail'
 import { MailAccounts, useMailAccounts } from './accounts'
-import { displayAddress, filterKey, MailFeed, MailFilters } from './feed'
+import { displayAddress, filterKey, MailFeed, MailFilters, MailTime } from './feed'
 import './mail.css'
 
 function Detail({
@@ -125,7 +125,9 @@ function Detail({
           </div>
           <div>
             <dt>时间</dt>
-            <dd>{new Date(message.time).toLocaleString('zh-CN')}</dd>
+            <dd>
+              <MailTime value={message.time} />
+            </dd>
           </div>
           <div>
             <dt>邮箱</dt>
