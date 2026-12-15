@@ -17,6 +17,7 @@
   --control-hover: #f4f5ed;
   --control-radius: 10px;
   --control-icon-inset: 12px;
+  --compact-icon-button-size: 26px;
   --popover-shadow: 0 8px 22px #26392b26;
   --panel-border: #e3e6db;
   --panel-radius: 17px;
@@ -371,8 +372,8 @@ button svg {
   color: #40533e;
 }
 .icon-button.compact {
-  width: 26px;
-  height: 26px;
+  width: var(--compact-icon-button-size);
+  height: var(--compact-icon-button-size);
 }
 :is(.button, .icon-button):has(> .control-hint) {
   position: relative;

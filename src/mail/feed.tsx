@@ -68,14 +68,23 @@ export function MailFilters({
 
 export const displayAddress = ({ name, email }: { name: string; email: string }) =>
   name && email && name !== email ? name + ' <' + email + '>' : name || email
-export const seenTime = (time: number) =>
-  new Date(time).toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
+
+const twoDigits = (number: number) => String(number).padStart(2, '0')
+
+export function MailTime({ value }: { value: number }) {
+  const time = new Date(value)
+  if (!Number.isFinite(time.getTime())) return null
+  const year = time.getFullYear()
+  const date = `${twoDigits(time.getMonth() + 1)}/${twoDigits(time.getDate())}`
+  const clock = `${twoDigits(time.getHours())}:${twoDigits(time.getMinutes())}`
+  const prefix = year === new Date().getFullYear() ? '' : twoDigits(year % 100) + '/'
+  return (
+    <time dateTime={time.toISOString()} title={`${year}/${date} ${clock}`}>
+      {`${prefix}${date} ${clock}`}
+    </time>
+  )
+}
+
 export const filterKey = (filter: MailFilter) => (filter.account ?? '') + ':' + filter.folder
 
 function visibleRow(list: HTMLDivElement) {
@@ -553,7 +562,7 @@ export function MailFeed({
             .join('，')
           return (
             <div
-              className="mail-row"
+              className={compact ? 'mail-row mail-row-compact' : 'mail-row'}
               key={key}
               data-mail-key={key}
               data-selected={selected ? mailKey(selected) === key : undefined}
@@ -570,9 +579,12 @@ export function MailFeed({
                 }}
                 aria-current={selected && mailKey(selected) === key ? 'true' : undefined}
               >
-                <span className="mail-row-subject">
-                  {message.unread && <i className="mail-unread-dot" aria-label="未读" />}
-                  {message.subject || '（无主题）'}
+                <span className="mail-row-heading">
+                  <span className="mail-row-subject">
+                    {message.unread && <i className="mail-unread-dot" aria-label="未读" />}
+                    {message.subject || '（无主题）'}
+                  </span>
+                  {compact && <MailTime value={message.time} />}
                 </span>
                 <span className="mail-correspondent" title={label}>
                   {label || '未知联系人'}
@@ -580,7 +592,7 @@ export function MailFeed({
                 {compact && message.preview && (
                   <span className="mail-row-preview">{message.preview}</span>
                 )}
-                {!compact && <time>{seenTime(message.time)}</time>}
+                {!compact && <MailTime value={message.time} />}
               </button>
               {message.unread && (
                 <button
