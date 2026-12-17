@@ -37,6 +37,8 @@ function setup() {
     renameAccount: vi.fn(async () => first),
     deleteAccount: vi.fn(async () => first),
     exportAccount: vi.fn(async () => true),
+    cancelAccountTransfer: vi.fn(),
+    onAccountTransfer: vi.fn(() => () => {}),
     importAccount: vi.fn(async () => null),
     onCloseRequested: () => () => {},
     finishClose: vi.fn(async () => {}),

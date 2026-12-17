@@ -8,7 +8,13 @@ const devNonce = randomBytes(16).toString('base64')
 export default defineConfig(({ command }) => ({
   main: {
     build: {
-      rollupOptions: { input: resolve('electron/main.ts'), output: { entryFileNames: 'index.js' } },
+      rollupOptions: {
+        input: {
+          index: resolve('electron/main.ts'),
+          'ideas-worker': resolve('electron/trading-ideas/worker.ts'),
+        },
+        output: { entryFileNames: '[name].js' },
+      },
     },
   },
   preload: {

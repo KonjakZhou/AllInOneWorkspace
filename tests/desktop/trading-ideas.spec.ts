@@ -1,13 +1,13 @@
 import { test, expect, _electron as electron } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WorkspaceStore } from '../../electron/storage/workspace-store'
 import { IdeaArchive } from '../../electron/trading-ideas/archive'
 import { manualContent } from '../../electron/trading-ideas/content'
 import { latestCollectionSlot } from '../../electron/trading-ideas/service'
-import { chinaDay } from '../../src/shared/trading-ideas'
+import { chinaDay, emptyIdeaNote } from '../../src/shared/trading-ideas'
 
 async function seedWorkspace(directory: string, y = 22) {
   const store = new WorkspaceStore(directory)
@@ -30,9 +30,18 @@ async function seedWorkspace(directory: string, y = 22) {
 function enabledArchive(directory: string, now: number) {
   const archive = new IdeaArchive(join(directory, 'trading-ideas'))
   archive.set('enabled', '1')
-  for (const source of ['jisilu', 'arxiv', 'repec']) {
-    archive.set('slot:' + source, String(latestCollectionSlot(now)))
+  for (const source of [
+    'jisilu',
+    'arxiv',
+    'repec',
+    'repec-rmg',
+    'repec-for',
+    'repec-ecm',
+    'repec-ets',
+  ]) {
+    archive.set('collection:slot:' + source, String(latestCollectionSlot(now)))
   }
+  archive.set('collection:history-paused', '1')
   return archive
 }
 
@@ -109,7 +118,8 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
   )
   archive.close()
   const app = await electron.launch({
-    args: ['.'],
+    args: [process.env.WORKSPACE_TEST_APP ?? '.'],
+    executablePath: process.env.WORKSPACE_TEST_EXECUTABLE,
     env: { ...process.env, WORKSPACE_DATA_DIR: directory, ELECTRON_RUN_AS_NODE: '' },
   })
   try {
@@ -124,6 +134,9 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
     }, fullSummary)
     const workspace = await app.firstWindow()
     const card = workspace.getByRole('article', { name: '交易灵感' })
+    const cardInk = await card.getByRole('heading', { name: '交易灵感' }).evaluate(
+      (heading) => getComputedStyle(heading).color,
+    )
     const firstItem = card.getByRole('button', { name: /行业 ETF 动量的研究线索/ })
     await firstItem.scrollIntoViewIfNeeded()
     await workspace.evaluate(() => {
@@ -142,6 +155,10 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
     expect(originalScroll).toBeGreaterThan(0)
     const back = workspace.getByRole('button', { name: '返回工作区' })
     await expect(back).toBeFocused()
+    await expect(workspace.getByRole('heading', { name: '交易灵感', exact: true })).toHaveCSS(
+      'color',
+      cardInk,
+    )
     await expect(workspace.getByRole('heading', { name: /我的工作区/ })).toHaveCount(0)
     await expect(workspace.getByRole('heading', { name: '行业 ETF 动量的研究线索' })).toBeVisible()
     expect(app.windows()).toHaveLength(1)
@@ -190,6 +207,11 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
     await expect.poll(() => workspace.evaluate(() => window.scrollY)).toBe(originalScroll)
     await workspace.screenshot({ path: testInfo.outputPath('card.png') })
 
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]
+      const [width, height] = window.getMinimumSize()
+      window.setSize(width, height)
+    })
     const all = card.getByRole('button', { name: '查看全部' })
     await all.click()
     const tabs = workspace.getByRole('navigation', { name: '资料视图' })
@@ -224,6 +246,7 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
     await dailyDate.click()
     const calendar = workspace.getByRole('dialog', { name: '日报日期' })
     await expect(calendar).toBeVisible()
+    await expect(calendar).toHaveCSS('color', cardInk)
     await workspace.screenshot({ path: testInfo.outputPath('calendar.png') })
     await calendar.getByRole('button', { name: olderDay, exact: true }).click()
     await verifyTitles(['前天的指数调仓回测'])
@@ -256,7 +279,7 @@ test('opens in the workspace window, restores scroll and focus, and isolates not
     await expect(list.getByRole('heading')).toHaveCount(0)
 
     await workspace.getByRole('button', { name: '采集状态' }).click()
-    await expect(workspace.getByRole('region', { name: '采集状态' })).toContainText('06:00')
+    await expect(workspace.getByRole('region', { name: '采集状态' })).toContainText('08:00')
 
     await workspace.getByRole('button', { name: '手动收录', exact: true }).click()
     await workspace.getByLabel('原文链接').fill('https://example.com/private')
@@ -323,7 +346,8 @@ test('scrolls through the full local ideas list and keeps the update footer in v
   )
   archive.close()
   const app = await electron.launch({
-    args: ['.'],
+    args: [process.env.WORKSPACE_TEST_APP ?? '.'],
+    executablePath: process.env.WORKSPACE_TEST_EXECUTABLE,
     env: { ...process.env, WORKSPACE_DATA_DIR: directory, ELECTRON_RUN_AS_NODE: '' },
   })
   try {
@@ -359,8 +383,157 @@ test('scrolls through the full local ideas list and keeps the update footer in v
     await expect(card.getByRole('alert')).toHaveCount(0)
     expect(await app.evaluate(() => Reflect.get(globalThis, 'ideaScrollRequests'))).toBe(0)
     await workspace.screenshot({ path: testInfo.outputPath('scrolling-card.png') })
+
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('ideas:refresh')
+      ipcMain.handle(
+        'ideas:refresh',
+        () =>
+          new Promise((resolve) => {
+            Reflect.set(globalThis, 'finishIdeaSync', () => resolve({ ok: true }))
+          }),
+      )
+    })
+    const sync = card.getByRole('button', { name: '立即同步', exact: true })
+    await sync.click()
+    await expect(sync).toBeDisabled()
+    await expect(sync).toHaveAttribute('aria-busy', 'true')
+    await expect
+      .poll(() => app.evaluate(() => typeof Reflect.get(globalThis, 'finishIdeaSync')))
+      .toBe('function')
+    await app.evaluate(() => Reflect.get(globalThis, 'finishIdeaSync')())
+    await expect(sync).toBeEnabled()
   } finally {
     await app.close()
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('restores a full backup into a new account and merges an existing local archive', async () => {
+  const origin = await mkdtemp(join(tmpdir(), 'ideas-backup-origin-'))
+  const target = await mkdtemp(join(tmpdir(), 'ideas-backup-target-'))
+  const now = Date.now()
+  const path = join(origin, 'workspace.aiow-backup')
+  const record = {
+    ...manualContent({
+      url: 'https://arxiv.org/abs/2601.12345',
+      title: 'ETF 轮动策略迁移样本',
+      author: '',
+      category: '论文',
+      evidence: '研究摘要',
+      summary: 'ETF 动量和轮动策略。',
+      publishedDay: '',
+      eventDay: '',
+    }),
+    sourceVersion: 1,
+  }
+  const status = {
+    id: 'arxiv',
+    label: 'arXiv',
+    outcome: '有新增' as const,
+    attemptedAt: now,
+    lastSuccess: now,
+    added: 0,
+    details: '',
+  }
+  let fromApp: Awaited<ReturnType<typeof electron.launch>> | undefined
+  let toApp: Awaited<ReturnType<typeof electron.launch>> | undefined
+  try {
+    await seedWorkspace(origin, 0)
+    await seedWorkspace(target, 0)
+    const account = (await new WorkspaceStore(origin).load()).workspace.accountId
+    const previous = enabledArchive(origin, now)
+    previous.recordCollection([record], status, 3)
+    const originalId = previous.overview(account, now).items[0].id
+    previous.saveNote(
+      account,
+      originalId,
+      { ...emptyIdeaNote, note: '旧电脑的私人笔记', pending: true },
+      now,
+    )
+    previous.close()
+
+    const localAccount = (await new WorkspaceStore(target).load()).workspace.accountId
+    const local = enabledArchive(target, now)
+    local.recordCollection(
+      [{ ...record, sourceVersion: 2, summary: '目标设备已有 v2 摘要。' }],
+      status,
+      3,
+    )
+    const localId = local.overview(localAccount, now).items[0].id
+    local.saveNote(
+      localAccount,
+      localId,
+      { ...emptyIdeaNote, note: '目标设备原有账号的私人笔记' },
+      now,
+    )
+    local.close()
+
+    const env = (directory: string) => ({
+      ...process.env,
+      WORKSPACE_DATA_DIR: directory,
+      ELECTRON_RUN_AS_NODE: '',
+    })
+    const packaged = process.env.WORKSPACE_TEST_APP
+      ? {
+          args: [process.env.WORKSPACE_TEST_APP],
+          executablePath: process.env.WORKSPACE_TEST_EXECUTABLE,
+        }
+      : { args: ['.'] }
+    const reverse = process.env.WORKSPACE_TEST_REVERSE === '1'
+    const source = { args: ['.'] }
+    fromApp = await electron.launch({ ...(reverse ? packaged : source), env: env(origin) })
+    await fromApp.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    }, path)
+    const firstWindow = await fromApp.firstWindow()
+    await firstWindow.getByRole('button', { name: '应用设置' }).click()
+    await firstWindow.getByRole('button', { name: '导出当前账号', exact: true }).click()
+    await expect
+      .poll(async () => (await stat(path).catch(() => null))?.size ?? 0)
+      .toBeGreaterThan(0)
+    await fromApp.close()
+    fromApp = undefined
+
+    toApp = await electron.launch({ ...(reverse ? source : packaged), env: env(target) })
+    await toApp.evaluate(({ dialog }, filePath) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false })
+    }, path)
+    const secondWindow = await toApp.firstWindow()
+    await secondWindow.getByRole('button', { name: '应用设置' }).click()
+    await secondWindow.getByRole('button', { name: '导入账号', exact: true }).click()
+    await expect(secondWindow.getByRole('button', { name: '管理账号' })).toContainText(
+      '默认账号 (2)',
+    )
+    await expect
+      .poll(() => {
+        const check = new IdeaArchive(join(target, 'trading-ideas'))
+        try {
+          return check.setting('collection:recheck-day')
+        } finally {
+          check.close()
+        }
+      })
+      .toBe(chinaDay(now))
+    const snapshot = await new WorkspaceStore(target).load()
+    const restored = new IdeaArchive(join(target, 'trading-ideas'))
+    try {
+      const accountId = snapshot.workspace.accountId
+      expect(accountId).not.toBe(account)
+      expect(restored.overview(accountId, now).items).toHaveLength(1)
+      expect(restored.detail(accountId, localId)?.summary).toBe('目标设备已有 v2 摘要。')
+      expect(restored.detail(accountId, localId)?.personal.note).toBe('旧电脑的私人笔记')
+      expect(restored.detail(localAccount, localId)?.personal.note).toBe(
+        '目标设备原有账号的私人笔记',
+      )
+    } finally {
+      restored.close()
+    }
+  } finally {
+    await fromApp?.close().catch(() => undefined)
+    await toApp?.close().catch(() => undefined)
+    await rm(origin, { recursive: true, force: true })
+    await rm(target, { recursive: true, force: true })
   }
 })

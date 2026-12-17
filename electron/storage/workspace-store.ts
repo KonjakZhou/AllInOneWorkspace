@@ -121,9 +121,13 @@ export class WorkspaceStore {
   createAccount(name: string): Promise<Snapshot> {
     return this.queue(async () => this.create(await this.index(), nameSchema.parse(name)))
   }
-  private async create(index: AccountIndex, name: string, imported?: Workspace): Promise<Snapshot> {
+  private async create(
+    index: AccountIndex,
+    name: string,
+    imported?: Workspace,
+    id: string = randomUUID(),
+  ): Promise<Snapshot> {
     if (index.accounts.length >= 100) throw new Error('最多支持 100 个账号')
-    const id = randomUUID()
     const workspace = imported ? { ...imported, accountId: id } : emptyWorkspace(id)
     const next: AccountIndex = {
       ...index,
@@ -227,10 +231,13 @@ export class WorkspaceStore {
       }
     })
   }
-  importAccount(input: unknown): Promise<Snapshot> {
+  importAccount(input: unknown, targetId?: string): Promise<Snapshot> {
     return this.queue(async () => {
       const imported = parseExport(input)
-      return this.create(await this.index(), imported.account.name, imported.workspace)
+      const index = await this.index()
+      if (targetId && index.accounts.some((account) => account.id === targetId))
+        return this.snapshot(index)
+      return this.create(index, imported.account.name, imported.workspace, targetId)
     })
   }
 }

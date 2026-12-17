@@ -159,11 +159,11 @@ export class WorkspaceController {
   importAccount() {
     return this.transaction(() => this.api.importAccount())
   }
-  async exportAccount() {
+  async exportAccount(format?: 'json') {
     const id = this.state.snapshot?.workspace.accountId
     if (!id) return
     await this.transaction(async () => {
-      if (await this.api.exportAccount(id))
+      if (await this.api.exportAccount(id, format))
         this.emit({ notice: '账号已导出，可以在另一台设备导入。' })
       return null
     })

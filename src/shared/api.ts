@@ -5,6 +5,12 @@ import type { TradingIdeasAPI } from './trading-ideas'
 import type { UpdatesAPI } from './updates'
 import type { MailAPI } from './mail'
 
+export type AccountTransferStatus = {
+  label: string
+  records: number
+  cancellable: boolean
+}
+
 export interface DesktopAPI {
   mailFor(workspace: string): MailAPI
   updates: UpdatesAPI
@@ -17,7 +23,9 @@ export interface DesktopAPI {
   renameAccount(id: string, name: string): Promise<Snapshot>
   switchAccount(id: string): Promise<Snapshot>
   deleteAccount(id: string): Promise<Snapshot>
-  exportAccount(id: string): Promise<boolean>
+  exportAccount(id: string, format?: 'json'): Promise<boolean>
+  cancelAccountTransfer(): Promise<void>
+  onAccountTransfer(listener: (status: AccountTransferStatus | null) => void): () => void
   importAccount(): Promise<Snapshot | null>
   onCloseRequested(callback: () => Promise<void>): () => void
   finishClose(): Promise<void>

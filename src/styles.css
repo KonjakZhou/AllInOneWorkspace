@@ -23,6 +23,8 @@
   --panel-radius: 17px;
   --selected-surface: #f2f6e9;
   --selected-border: #d9e3cb;
+  --lavender-surface: #f2eff7;
+  --lavender-hover: #ece8f3;
 }
 * {
   box-sizing: border-box;
@@ -742,7 +744,7 @@ button svg {
   color: #ba8b77;
 }
 .sample-icon.lavender {
-  background: #ece8f3;
+  background: var(--lavender-hover);
   color: #9584af;
 }
 .starter-more {
@@ -871,7 +873,7 @@ button svg {
   background: linear-gradient(155deg, #fffefa, #fff0e7);
 }
 .widget-card.accent-lavender {
-  background: linear-gradient(155deg, #fffefa, #f2eff7);
+  background: linear-gradient(155deg, #fffefa, var(--lavender-surface));
 }
 .widget-header {
   height: 44px;

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useState } from 'react'
-import { ChevronRight, Lightbulb } from 'lucide-react'
+import { ChevronRight, Lightbulb, RotateCw } from 'lucide-react'
 import { z } from 'zod'
 import { defineWidget } from '../../sdk/types'
 import { WidgetScrollFooter } from '../../components/WidgetScrollFooter'
@@ -30,11 +30,18 @@ function TradingIdeasCard({ accountId, signal }: { accountId: string; signal: Ab
   const open = useContext(OpenIdeasPage)
   const [overview, setOverview] = useState<IdeaOverview>()
   const [error, setError] = useState('')
+  const [syncError, setSyncError] = useState('')
+  const [syncing, setSyncing] = useState(false)
   const [today, setToday] = useState(chinaDay)
   const count = useMemo(() => {
     if (!overview || overview.today === today) return overview?.count
     return overview.items.filter((item) => chinaDay(item.firstSeen) === today).length
   }, [overview, today])
+
+  const backfilled =
+    overview?.items.filter(
+      (item) => item.acquisition === 'history' && chinaDay(item.firstSeen) === today,
+    ).length ?? 0
 
   useEffect(() => {
     const api = window.workspace.tradingIdeas
@@ -65,6 +72,19 @@ function TradingIdeasCard({ accountId, signal }: { accountId: string; signal: Ab
     }
   }, [accountId, signal])
 
+  async function sync() {
+    if (syncing || signal.aborted) return
+    setSyncing(true)
+    setSyncError('')
+    try {
+      await window.workspace.tradingIdeas.refresh(accountId)
+    } catch (reason) {
+      if (!signal.aborted) setSyncError(errorMessage(reason))
+    } finally {
+      if (!signal.aborted) setSyncing(false)
+    }
+  }
+
   return (
     <section className="ideas-card">
       <header>
@@ -72,7 +92,11 @@ function TradingIdeasCard({ accountId, signal }: { accountId: string; signal: Ab
           <Lightbulb size={17} aria-hidden="true" />
           交易灵感
         </h2>
-        {count !== undefined && <span>今日新收录 {count} 条</span>}
+        {count !== undefined && (
+          <span>
+            今日新收录 {count} 条{backfilled > 0 && ' · 含补采 ' + backfilled + ' 条'}
+          </span>
+        )}
       </header>
       <div className="ideas-card-list" role="region" aria-label="交易灵感列表" tabIndex={0}>
         {!overview && !error && <p>正在读取交易灵感…</p>}
@@ -85,15 +109,20 @@ function TradingIdeasCard({ accountId, signal }: { accountId: string; signal: Ab
             <strong>{item.title}</strong>
             <small>
               {item.category} · {publicationLabel(item)}
-              {chinaDay(item.firstSeen) === today ? ' · 新收录' : ''}
+              {item.acquisition === 'history'
+                ? ' · 历史补采'
+                : chinaDay(item.firstSeen) === today
+                  ? ' · 新收录'
+                  : ''}
+              {item.decision === '待判断' ? ' · 待判断' : ''}
               {item.priority !== '未标记' ? ' · ' + item.priority + '优先级' : ''}
             </small>
           </button>
         ))}
       </div>
-      {error && (
+      {(syncError || error) && (
         <p className="ideas-error" role="alert">
-          {error}
+          {syncError || error}
         </p>
       )}
       <WidgetScrollFooter
@@ -101,7 +130,22 @@ function TradingIdeasCard({ accountId, signal }: { accountId: string; signal: Ab
         updatedAt={overview?.updatedAt}
         fallback="等待首次采集"
       >
-        <button onClick={(event) => open({ accountId, itemId: null }, event.currentTarget)}>
+        <button
+          type="button"
+          className="icon-button compact"
+          aria-label="立即同步"
+          title={syncing ? '同步中…' : '立即同步'}
+          aria-busy={syncing}
+          disabled={syncing}
+          onClick={() => void sync()}
+        >
+          <RotateCw size={13} className={syncing ? 'spin' : undefined} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="quiet-button"
+          onClick={(event) => open({ accountId, itemId: null }, event.currentTarget)}
+        >
           查看全部 <ChevronRight size={14} aria-hidden="true" />
         </button>
       </WidgetScrollFooter>

@@ -8,15 +8,24 @@ import {
   safeStorage,
   shell,
   powerMonitor,
+  net,
   type IpcMainInvokeEvent,
 } from 'electron'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { open, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { WorkspaceStore } from './storage/workspace-store'
 import { MAX_FILE_BYTES } from './storage/json-files'
-import { errorMessage, type Snapshot } from '../src/shared/model'
-import type { ApiResult } from '../src/shared/api'
+import { errorMessage, idSchema, parseExport, type Snapshot } from '../src/shared/model'
+import type { AccountTransferStatus, ApiResult } from '../src/shared/api'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import {
+  backupExtension,
+  readAccountBackup,
+  writeAccountBackup,
+} from './trading-ideas/account-backup'
+import { IdeaCollectionWorker } from './trading-ideas/collection-worker'
 import { IdeaService } from './trading-ideas/service'
 import { collectors } from './trading-ideas/sources'
 import { registerIdeaHandlers } from './trading-ideas/ipc'
@@ -73,9 +82,38 @@ let quitRequested = false
 let allowedToQuit = false
 const rendererFile = join(dirname, '../renderer/index.html')
 const devURL = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined
-const ideas = new IdeaService(join(store.directory, 'trading-ideas'), collectors(), () => {
+const ideasDirectory = join(store.directory, 'trading-ideas')
+function ideasChanged() {
   if (window && !window.isDestroyed()) window.webContents.send('ideas:changed')
-})
+}
+const ideasWorker = new IdeaCollectionWorker(ideasDirectory, ideasChanged)
+const ideas = new IdeaService(ideasDirectory, collectors(), ideasChanged, Date.now, ideasWorker)
+const importJournal = join(store.directory, 'account-import-pending.json')
+let importingAccount = false
+let transferAbort: AbortController | undefined
+
+function accountTransfer(status: AccountTransferStatus | null) {
+  if (window && !window.isDestroyed()) window.webContents.send('account:transfer', status)
+}
+let onlineTimer: ReturnType<typeof setInterval> | undefined
+
+async function recoverAccountImport() {
+  const pending = await store.files.read(
+    importJournal,
+    (value) => {
+      const row = z.object({ id: idSchema, workspace: z.unknown() }).parse(value)
+      return { id: row.id, workspace: parseExport(row.workspace) }
+    },
+    true,
+  )
+  if (!pending) return
+  if (ideas.archive.hasImported(pending.id)) {
+    await store.load()
+    await store.importAccount(pending.workspace, pending.id)
+  }
+  await rm(importJournal, { force: true })
+}
+
 const mail = new MailService(
   new MailStorage(store.directory, safeStorage),
   (url) => shell.openExternal(url),
@@ -268,7 +306,18 @@ else {
       return snapshot
     })
     registerIdeaHandlers(handle, ideas, (id) => store.isActiveAccount(id))
-    ideas.start()
+    try {
+      await recoverAccountImport()
+      ideas.start()
+    } catch (error) {
+      store.files.notices.push('交易灵感迁移等待恢复：' + errorMessage(error))
+    }
+    let online = net.isOnline()
+    onlineTimer = setInterval(() => {
+      const connected = net.isOnline()
+      if (connected && !online) ideas.resume()
+      online = connected
+    }, 30_000).unref()
     handle('feishu:connection', (id) => feishu.getConnection(id))
     handle('feishu:connect', (id) => feishu.connect(id))
     handle('feishu:reopen', (id) => feishu.reopenAuthorization(id))
@@ -291,27 +340,129 @@ else {
       mail.resume()
       updates?.resume()
     })
-    handle('account:export', async (id) => {
+    handle('account:cancel-transfer', () => {
+      transferAbort?.abort()
+    })
+    handle('account:export', async (id, format) => {
+      if (transferAbort || importingAccount) throw new Error('正在迁移账号')
       const data = await store.exportAccount(id)
+      const legacy = format === 'json'
+      const name = data.account.name.replace(/[\\/:*?"<>|]/g, '_')
       const choice = await dialog.showSaveDialog(window!, {
         title: '导出账号',
-        defaultPath: `workspace-${data.account.name.replace(/[\\/:*?"<>|]/g, '_')}.json`,
-        filters: [{ name: '工作区数据', extensions: ['json'] }],
+        defaultPath: 'workspace-' + name + '.' + (legacy ? 'json' : backupExtension),
+        filters: legacy
+          ? [{ name: '工作区 JSON', extensions: ['json'] }]
+          : [{ name: '完整账号备份', extensions: [backupExtension] }],
       })
       if (choice.canceled || !choice.filePath) return false
-      await writeFile(choice.filePath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+      if (legacy || extname(choice.filePath).toLowerCase() === '.json') {
+        await writeFile(choice.filePath, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 })
+      } else {
+        const abort = new AbortController()
+        transferAbort = abort
+        const progress = (records: number) =>
+          accountTransfer({ label: '正在写入备份', records, cancellable: true })
+        progress(0)
+        try {
+          await writeAccountBackup(choice.filePath, store.directory, data, ideas.archive, {
+            signal: abort.signal,
+            progress,
+          })
+        } catch (error) {
+          if (abort.signal.aborted) return false
+          throw error
+        } finally {
+          transferAbort = undefined
+          accountTransfer(null)
+        }
+      }
       return true
     })
     handle('account:import', async () => {
-      const choice = await dialog.showOpenDialog(window!, {
-        title: '导入账号',
-        properties: ['openFile'],
-        filters: [{ name: '工作区数据', extensions: ['json'] }],
-      })
-      if (choice.canceled || !choice.filePaths[0]) return null
-      const bytes = await readFile(choice.filePaths[0])
-      if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('导入文件超过 20 MB 限制')
-      return useWorkspace(await store.importAccount(JSON.parse(bytes.toString('utf8'))))
+      if (importingAccount || transferAbort) throw new Error('正在导入账号')
+      importingAccount = true
+      const abort = new AbortController()
+      try {
+        await recoverAccountImport()
+        const choice = await dialog.showOpenDialog(window!, {
+          title: '导入账号',
+          properties: ['openFile'],
+          filters: [{ name: '工作区数据', extensions: [backupExtension, 'json'] }],
+        })
+        const path = choice.filePaths[0]
+        if (choice.canceled || !path) return null
+        const file = await open(path, 'r')
+        const magic = Buffer.alloc(2)
+        try {
+          await file.read(magic, 0, 2, 0)
+        } finally {
+          await file.close()
+        }
+        if (magic[0] !== 0x1f || magic[1] !== 0x8b) {
+          if ((await stat(path)).size > MAX_FILE_BYTES)
+            throw new Error('旧工作区 JSON 超过 20 MB 限制')
+          const bytes = await readFile(path)
+          if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('旧工作区 JSON 超过 20 MB 限制')
+          const snapshot = await store.importAccount(JSON.parse(bytes.toString('utf8')))
+          snapshot.notices.push('已导入工作区。此 JSON 格式仅包含工作区数据。')
+          return useWorkspace(snapshot)
+        }
+        transferAbort = abort
+        const progress = (records: number) =>
+          accountTransfer({ label: '正在校验备份', records, cancellable: true })
+        progress(0)
+        const snapshot = await readAccountBackup(
+          path,
+          store.directory,
+          async (workspace, source, records) => {
+            const { response } = await dialog.showMessageBox(window!, {
+              type: 'question',
+              title: '确认导入账号',
+              message: '导入「' + workspace.account.name + '」为新账号',
+              detail:
+                '共 ' +
+                records +
+                ' 条备份记录。公开研究资料及采集进度会与本机合并，个人记录归导入的账号。',
+              buttons: ['导入', '取消'],
+              defaultId: 0,
+              cancelId: 1,
+            })
+            if (response !== 0 || abort.signal.aborted) return null
+            transferAbort = undefined
+            accountTransfer({ label: '正在合并资料', records, cancellable: false })
+            if ((await store.load()).index.accounts.length >= 100)
+              throw new Error('最多支持 100 个账号')
+            const id = randomUUID()
+            try {
+              await ideas.suspend()
+              await store.files.write(importJournal, { id, workspace })
+              try {
+                ideas.archive.mergeAccountBackup(source, workspace.workspace.accountId, id)
+              } catch (error) {
+                await rm(importJournal, { force: true })
+                throw error
+              }
+              const result = await store.importAccount(workspace, id)
+              await rm(importJournal, { force: true })
+              return result
+            } finally {
+              ideas.start()
+            }
+          },
+          { signal: abort.signal, progress },
+        )
+        if (!snapshot) return null
+        ideasChanged()
+        return useWorkspace(snapshot)
+      } catch (error) {
+        if (abort.signal.aborted) return null
+        throw error
+      } finally {
+        transferAbort = undefined
+        accountTransfer(null)
+        importingAccount = false
+      }
     })
     handle('workspace:finish-close', () => {
       if (!closeRequested) return
@@ -346,6 +497,17 @@ else {
               },
             },
             { type: 'separator' },
+            ...(app.isPackaged && process.platform === 'darwin'
+              ? [
+                  {
+                    label: '登录时启动工作区',
+                    type: 'checkbox' as const,
+                    checked: app.getLoginItemSettings().openAtLogin,
+                    click: (item: Electron.MenuItem) =>
+                      app.setLoginItemSettings({ openAtLogin: item.checked }),
+                  },
+                ]
+              : []),
             { label: '隐藏工作区', role: 'hide' },
             { type: 'separator' },
             { label: '退出工作区', role: 'quit' },
@@ -410,6 +572,7 @@ else {
     updates?.dispose()
     feishu.dispose()
     telegraph.dispose()
+    clearInterval(onlineTimer)
     ideas.dispose()
     mail.dispose()
   })

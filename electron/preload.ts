@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { mailBridge } from './mail/bridge'
-import type { ApiResult, DesktopAPI } from '../src/shared/api'
+import type { AccountTransferStatus, ApiResult, DesktopAPI } from '../src/shared/api'
 import type { TradingIdeasAPI } from '../src/shared/trading-ideas'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -17,6 +17,9 @@ const tradingIdeas: TradingIdeasAPI = {
   saveNote: (account, id, note) => invoke('ideas:note', account, id, note),
   openSource: (account, id, index) => invoke('ideas:source', account, id, index),
   refresh: (account) => invoke('ideas:refresh', account),
+  historyRange: (account, range) => invoke('ideas:historyRange', account, range),
+  recheckHistory: (account) => invoke('ideas:recheckHistory', account),
+  pauseHistory: (account, paused) => invoke('ideas:pauseHistory', account, paused),
   status: (account) => invoke('ideas:status', account),
   onChanged: (callback) => {
     const listener = () => callback()
@@ -80,7 +83,13 @@ const api: DesktopAPI = {
   renameAccount: (id, name) => invoke('account:rename', id, name),
   switchAccount: (id) => invoke('account:switch', id),
   deleteAccount: (id) => invoke('account:delete', id),
-  exportAccount: (id) => invoke('account:export', id),
+  cancelAccountTransfer: () => invoke('account:cancel-transfer'),
+  onAccountTransfer: (callback) => {
+    const listener = (_: unknown, status: AccountTransferStatus | null) => callback(status)
+    ipcRenderer.on('account:transfer', listener)
+    return () => ipcRenderer.removeListener('account:transfer', listener)
+  },
+  exportAccount: (id, format) => invoke('account:export', id, format),
   importAccount: () => invoke('account:import'),
   onCloseRequested: (callback) => {
     const listener = () => {

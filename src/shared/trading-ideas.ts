@@ -99,6 +99,8 @@ export const emptyIdeaNote: IdeaNote = {
 export type Idea = IdeaContent & {
   id: string
   firstSeen: number
+  acquisition?: 'incremental' | 'history'
+  decision?: '入选' | '待判断'
   personal: IdeaNote
 }
 
@@ -117,9 +119,17 @@ export type SourceStatus = {
   lastSuccess: number | null
   added: number
   details: string
+  discovered?: number
+  excluded?: number
+  existing?: number
+  updated?: number
+  mode?: 'incremental' | 'history'
 }
 
-export type IdeaCardItem = Pick<Idea, 'id' | 'title' | 'category' | 'publication' | 'firstSeen'> & {
+export type IdeaCardItem = Pick<
+  Idea,
+  'id' | 'title' | 'category' | 'publication' | 'firstSeen' | 'acquisition' | 'decision'
+> & {
   priority: Priority
 }
 
@@ -134,6 +144,17 @@ export type IdeaStatus = {
   sources: SourceStatus[]
   history: SourceStatus[]
   backupIssue: string
+  historyPaused?: boolean
+  progress?: {
+    id: string
+    label: string
+    coveredTo: number | null
+    oldest: number | null
+    pending: boolean
+    gaps: number
+    historyRequests: number
+    historyLimit: number
+  }[]
 }
 
 export const manualIdeaSchema = z.object({
@@ -178,6 +199,9 @@ export interface TradingIdeasAPI {
   saveNote(accountId: string, id: string, note: IdeaNote): Promise<void>
   openSource(accountId: string, id: string, index: number): Promise<void>
   refresh(accountId: string): Promise<void>
+  historyRange(accountId: string, range: { from: string; to: string }): Promise<void>
+  recheckHistory(accountId: string): Promise<number>
+  pauseHistory(accountId: string, paused: boolean): Promise<void>
   status(accountId: string): Promise<IdeaStatus>
   onChanged(listener: () => void): () => void
 }
