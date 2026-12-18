@@ -191,7 +191,15 @@ describe('trading idea archive', () => {
       const posts = { ...manual, title: 'ETF份额近20日增加', category: '公开社区与开源' as const }
       const idea = { ...posts, title: 'ETF份额变化能预测行业相对收益吗？' }
       const unrelated = { ...idea, title: 'Solar cells efficiency', category: '论文' as const }
-      expect(collectors().map((source) => source.id)).toEqual(['jisilu', 'arxiv', 'repec'])
+      expect(collectors().map((source) => source.id)).toEqual([
+        'jisilu',
+        'arxiv',
+        'repec',
+        'repec-rmg',
+        'repec-for',
+        'repec-ecm',
+        'repec-ets',
+      ])
       expect([disclosure, news, posts, unrelated, idea].map(isStrategyIdea)).toEqual([
         false,
         false,
@@ -298,11 +306,12 @@ describe('trading idea archive', () => {
   })
 })
 
-describe('06:00 Beijing collection', () => {
+describe('08:00 Beijing collection', () => {
+  const day = Date.parse('2026-11-26T00:00:00Z')
   it('sets the same slot boundary on a weekend and a weekday', () => {
     expect(latestCollectionSlot(day - 1)).toBe(day - 86400000)
     expect(latestCollectionSlot(day)).toBe(day)
-    const saturday = Date.parse('2026-11-27T22:00:00Z')
+    const saturday = Date.parse('2026-11-28T00:00:00Z')
     expect(latestCollectionSlot(saturday)).toBe(saturday)
   })
 

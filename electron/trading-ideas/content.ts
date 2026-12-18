@@ -10,6 +10,7 @@ import {
 export type CollectedIdea = IdeaContent & {
   key: string
   sourceVersion?: number
+  aliases?: string[]
 }
 
 const topicRules: [IdeaTopic, RegExp][] = [
@@ -45,13 +46,37 @@ export function sourceUrl(value: string, base?: string) {
   }
 }
 
+export function doiAlias(raw: string) {
+  const doi = raw
+    .trim()
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//iu, '')
+    .toLowerCase()
+  return /^10\.\d{4,9}\/[^\s]+$/u.test(doi) && doi.length <= 512 ? 'doi:' + doi : null
+}
+
 export function canonicalKey(url: string) {
   const parsed = new URL(url)
   if (parsed.hostname === 'www.cninfo.com.cn' && parsed.pathname === '/new/disclosure/detail') {
     const announcement = parsed.searchParams.get('announcementId')
     if (announcement) return 'cninfo:' + announcement
   }
-  const repec = parsed.hostname === 'd.repec.org' ? parsed.searchParams.get('u') : null
+  const answer =
+    parsed.hostname === 'www.jisilu.cn' && parsed.pathname.match(/^\/question\/\d+$/u)
+      ? parsed.hash.match(/^#answer_(\d+)$/u)?.[1]
+      : null
+  if (answer) return 'jisilu:answer:' + answer
+  const ideasRepec =
+    parsed.hostname === 'ideas.repec.org'
+      ? parsed.pathname
+          .match(/^\/p\/([^/]+)\/([^/]+)\/(.+)\.html$/u)
+          ?.slice(1)
+          .join(':')
+      : null
+  const repec = ideasRepec
+    ? 'repec:' + ideasRepec
+    : parsed.hostname === 'd.repec.org'
+      ? parsed.searchParams.get('u')
+      : null
   const arxiv =
     parsed.hostname === 'arxiv.org'
       ? parsed.pathname.match(/^\/(?:abs|pdf)\/(.+?)(?:\.pdf)?$/u)?.[1]

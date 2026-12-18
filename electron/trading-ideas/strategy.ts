@@ -24,3 +24,22 @@ export function isStrategyIdea(item: Pick<IdeaContent, 'category' | 'title' | 's
     (technique.test(text) || (tradingInput.test(text) && hypothesis.test(text)))
   )
 }
+
+export const SCREENING_VERSION = 1
+
+export function paperDisposition(
+  source: string,
+  item: Pick<IdeaContent, 'category' | 'title' | 'summary'>,
+) {
+  if (isStrategyIdea(item)) return '入选'
+  if (
+    item.category === '论文' &&
+    (source === 'arxiv' ||
+      source === 'repec' ||
+      /\b(?:financial|equity|equities|stocks?|etfs?|portfolios?|asset pricing|trading|asset returns?)\b/iu.test(
+        item.title + ' ' + item.summary,
+      ))
+  )
+    return '待判断'
+  return '排除'
+}

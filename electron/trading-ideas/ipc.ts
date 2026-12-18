@@ -2,6 +2,8 @@ import { shell } from 'electron'
 import { z } from 'zod'
 import { idSchema } from '../../src/shared/model'
 import {
+  chinaDay,
+  ideaDateSchema,
   ideaIdSchema,
   ideaNoteSchema,
   ideaQuerySchema,
@@ -46,6 +48,23 @@ export function registerIdeaHandlers(
   handle('ideas:refresh', async (account) => {
     await scope(account)
     return service.refresh()
+  })
+  handle('ideas:historyRange', async (account, input) => {
+    await scope(account)
+    const { from, to } = z.object({ from: ideaDateSchema, to: ideaDateSchema }).parse(input)
+    if (from > to || to > chinaDay()) throw new Error('请选择有效的历史日期范围')
+    const start = Date.parse(from + 'T00:00:00+08:00')
+    const end = Math.min(Date.now(), Date.parse(to + 'T00:00:00+08:00') + 86400000)
+    if (start < Date.UTC(1990, 0, 1) || start >= end) throw new Error('补采日期超出支持范围')
+    service.queueHistory(start, end)
+  })
+  handle('ideas:recheckHistory', async (account) => {
+    await scope(account)
+    return service.recheckHistory()
+  })
+  handle('ideas:pauseHistory', async (account, paused) => {
+    await scope(account)
+    service.pauseHistory(z.boolean().parse(paused))
   })
   handle('ideas:status', async (account) => {
     await scope(account)

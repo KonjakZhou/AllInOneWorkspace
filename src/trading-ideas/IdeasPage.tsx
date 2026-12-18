@@ -207,7 +207,7 @@ export default function IdeasPage({ view, onBack }: { view: IdeaView; onBack: ()
           </button>
         </div>
       </header>
-      {showStatus && <SourcePanel status={status} error={statusError} />}
+      {showStatus && <SourcePanel status={status} error={statusError} accountId={accountId} />}
       <div className="ideas-columns">
         <aside className="ideas-sidebar">
           <div className="ideas-filters">
@@ -298,6 +298,8 @@ export default function IdeasPage({ view, onBack }: { view: IdeaView; onBack: ()
                     <small>
                       {item.category} · {item.author || '作者未注明'}
                       {item.personal.pending ? ' · 待研究' : ''}
+                      {item.acquisition === 'history' ? ' · 历史补采' : ''}
+                      {item.decision === '待判断' ? ' · 待判断' : ''}
                     </small>
                     {item.personal.priority !== '未标记' && (
                       <span>{item.personal.priority}优先级</span>
@@ -355,10 +357,37 @@ export default function IdeasPage({ view, onBack }: { view: IdeaView; onBack: ()
   )
 }
 
-function SourcePanel({ status, error }: { status?: IdeaStatus; error: string }) {
+function SourcePanel({
+  status,
+  error,
+  accountId,
+}: {
+  status?: IdeaStatus
+  error: string
+  accountId: string
+}) {
+  const api = window.workspace.tradingIdeas
+  const [from, setFrom] = useState(() => chinaDay(Date.now() - 30 * 86400000))
+  const [to, setTo] = useState(() => chinaDay(Date.now() - 86400000))
+  const [message, setMessage] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function run(action: () => Promise<string>) {
+    setBusy(true)
+    setMessage('')
+    setActionError('')
+    try {
+      setMessage(await action())
+    } catch (reason) {
+      setActionError(errorMessage(reason))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <section className="ideas-source-panel" aria-label="采集状态">
-      <p>每日北京时间 06:00 采集 · 启动或唤醒时补抓</p>
+      <p>每日北京时间 08:00 采集 · 启动、唤醒或联网时补采</p>
       {error && (
         <p className="ideas-error" role="alert">
           {error}
@@ -371,6 +400,59 @@ function SourcePanel({ status, error }: { status?: IdeaStatus; error: string }) 
       )}
       {status && (
         <>
+          <div className="button-row">
+            <button
+              className="button"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await api.pauseHistory(accountId, !status.historyPaused)
+                  return status.historyPaused ? '已恢复历史补采' : '已暂停历史补采'
+                })
+              }
+            >
+              {status.historyPaused ? '恢复历史补采' : '暂停历史补采'}
+            </button>
+            <button
+              className="button"
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  async () =>
+                    '已按当前规则检查 ' +
+                    (await api.recheckHistory(accountId)) +
+                    ' 条候选，剩余候选将分批处理',
+                )
+              }
+            >
+              重查历史候选
+            </button>
+          </div>
+          <details>
+            <summary>按日期补采论文</summary>
+            <div className="button-row">
+              <DatePicker label="补采开始日期" value={from} onChange={setFrom} />
+              <DatePicker label="补采结束日期" value={to} onChange={setTo} />
+              <button
+                className="button"
+                disabled={busy || from > to}
+                onClick={() =>
+                  void run(async () => {
+                    await api.historyRange(accountId, { from, to })
+                    return '已安排论文补采，按每日历史额度执行'
+                  })
+                }
+              >
+                加入补采
+              </button>
+            </div>
+          </details>
+          {message && <p role="status">{message}</p>}
+          {actionError && (
+            <p className="ideas-error" role="alert">
+              {actionError}
+            </p>
+          )}
           <ul>
             {status.sources.map((source) => (
               <li key={source.id}>
@@ -378,6 +460,25 @@ function SourcePanel({ status, error }: { status?: IdeaStatus; error: string }) 
                 {source.added > 0 ? ' ' + source.added + ' 条' : ''}
                 {source.attemptedAt && <small>{timeLabel(source.attemptedAt)}</small>}
                 {source.details && <small>{source.details}</small>}
+                {source.discovered !== undefined && (
+                  <small>
+                    候选 {source.discovered} · 过滤 {source.excluded ?? 0} · 已有{' '}
+                    {source.existing ?? 0} · 更新 {source.updated ?? 0}
+                  </small>
+                )}
+                {status.progress
+                  ?.filter((progress) => progress.id === source.id)
+                  .map((progress) => (
+                    <small key={progress.id}>
+                      {progress.coveredTo
+                        ? '连续检查至 ' + timeLabel(progress.coveredTo)
+                        : '尚未确认连续覆盖'}
+                      {progress.oldest && ' · 最早检查 ' + chinaDay(progress.oldest)}
+                      {progress.pending && ' · 有待办'}
+                      {progress.gaps > 0 && ' · 公开回复缺口 ' + progress.gaps}
+                      {' · 历史请求 ' + progress.historyRequests + '/' + progress.historyLimit}
+                    </small>
+                  ))}
               </li>
             ))}
           </ul>
@@ -414,7 +515,14 @@ function IdeaArticle({
   return (
     <>
       <p className="ideas-kicker">
-        {[item.category, item.personal.evidence ?? item.evidence, item.market, item.screening]
+        {[
+          item.category,
+          item.personal.evidence ?? item.evidence,
+          item.market,
+          item.screening,
+          item.decision === '待判断' ? '待判断' : null,
+          item.acquisition === 'history' ? '历史补采' : null,
+        ]
           .filter(Boolean)
           .join(' · ')}
       </p>

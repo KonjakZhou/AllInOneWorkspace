@@ -1,3 +1,4 @@
+import type { AccountTransferStatus } from './shared/api'
 import {
   useCallback,
   useEffect,
@@ -149,7 +150,7 @@ function WorkspaceNavigation({ controller }: { controller: WorkspaceController }
           </div>
         </WorkspaceVisible.Provider>
         {page?.page === 'ideas' && (
-          <div className="workspace-detail-screen">
+          <div className="workspace-detail-screen ideas-screen">
             <WorkspaceTitlebar />
             <IdeasPage key={page.view.accountId} view={page.view} onBack={back} />
           </div>
@@ -591,7 +592,7 @@ function WorkspaceApp({ controller }: { controller: WorkspaceController }) {
             <span className="eyebrow">DATA & PORTABILITY</span>
             <h3>账号迁移</h3>
             <p>
-              导出当前账号的布局、组件配置、内容及保留的本地记录。导入会创建一个新账号，不会覆盖已有数据。
+              完整备份包含当前账号的工作区、交易灵感资料、个人笔记和采集进度。导入会创建新账号，并合并公开采集资料。
             </p>
             <div className="button-row">
               <button
@@ -605,12 +606,20 @@ function WorkspaceApp({ controller }: { controller: WorkspaceController }) {
               <button
                 className="button"
                 disabled={state.busy}
+                onClick={() => void perform(() => controller.exportAccount('json'))}
+              >
+                仅导出工作区 JSON
+              </button>
+              <button
+                className="button"
+                disabled={state.busy}
                 onClick={() => void perform(() => controller.importAccount(), true)}
               >
                 <ArrowDownToLine size={16} />
                 导入账号
               </button>
             </div>
+            <AccountTransferProgress />
           </div>
           <div className="settings-section">
             <span className="eyebrow">ON THIS DEVICE</span>
@@ -827,5 +836,23 @@ function AccountManager({
         账号只用于区分本地空间，无需密码或登录。
       </p>
     </>
+  )
+}
+
+function AccountTransferProgress() {
+  const [status, setStatus] = useState<AccountTransferStatus | null>(null)
+  useEffect(() => window.workspace.onAccountTransfer(setStatus), [])
+  if (!status) return null
+  return (
+    <div className="button-row">
+      <span role="status">
+        {status.label} · {status.records} 条记录
+      </span>
+      {status.cancellable && (
+        <button className="button" onClick={() => void window.workspace.cancelAccountTransfer()}>
+          取消
+        </button>
+      )}
+    </div>
   )
 }

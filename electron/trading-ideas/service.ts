@@ -1,25 +1,28 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import type { IdeaNote, ManualIdea } from '../../src/shared/trading-ideas'
+import { chinaDay, type IdeaNote, type ManualIdea } from '../../src/shared/trading-ideas'
 import { IdeaArchive } from './archive'
 import { manualContent } from './content'
 import { fetchPaperSummary, SourceError, type Collector, type Validators } from './sources'
 
-const DAY = 86400000
-const TWO_HOURS = 7200000
+import type { IdeaCollectionWorker } from './collection-worker'
+import { collectionProgress, DAY, scanSource, scanWake } from './collection'
+
 const MIN_INTERVAL = 60000
 const FAILURE_RETRY = 15 * 60000
 
-// 06:00 in Shanghai is 22:00 UTC on the previous date.
+// 08:00 in Shanghai is midnight UTC.
 export function latestCollectionSlot(time: number) {
-  return Math.floor((time + TWO_HOURS) / DAY) * DAY - TWO_HOURS
+  return Math.floor(time / DAY) * DAY
 }
 
 export class IdeaService {
   private database?: IdeaArchive
   private clock?: ReturnType<typeof setTimeout>
   private snapshotTimer?: ReturnType<typeof setTimeout>
+  private paused = false
+  private nextSource = 0
   private inFlight?: Promise<void>
   private backupIssue = ''
   private readonly abort = new AbortController()
@@ -33,13 +36,19 @@ export class IdeaService {
     private sources: Collector[],
     private changed: () => void,
     private now = Date.now,
+    private worker?: IdeaCollectionWorker,
   ) {}
+
+  get running() {
+    return this.worker?.running ?? Boolean(this.inFlight)
+  }
 
   get archive() {
     return (this.database ??= new IdeaArchive(this.directory))
   }
 
   start() {
+    this.paused = false
     if (existsSync(join(this.directory, 'archive.sqlite'))) this.resume()
   }
 
@@ -50,9 +59,14 @@ export class IdeaService {
   }
 
   resume() {
+    if (this.paused) return
     try {
       if (!this.database && !existsSync(join(this.directory, 'archive.sqlite'))) return
       if (this.archive.setting('enabled') !== '1') return
+      if (this.worker) {
+        this.worker.resume()
+        return
+      }
       void this.run(false).catch(() => this.changed())
     } catch {
       this.changed()
@@ -61,16 +75,34 @@ export class IdeaService {
 
   refresh() {
     if (this.archive.setting('enabled') !== '1') this.archive.set('enabled', '1')
-    return this.run(true)
+    return this.worker ? this.worker.refresh() : this.run(true)
+  }
+
+  async suspend() {
+    this.paused = true
+    clearTimeout(this.clock)
+    if (this.worker) await this.worker.suspend()
+    else await this.inFlight
   }
 
   private run(force: boolean) {
+    if (this.paused) return Promise.resolve()
     if (this.inFlight) return this.inFlight
     if (this.abort.signal.aborted) return Promise.resolve()
     clearTimeout(this.clock)
     const time = this.now()
+    const day = chinaDay(time)
+    if (this.archive.setting('collection:recheck-day') !== day) {
+      this.archive.recheckCandidates(time, 500)
+      this.archive.set('collection:recheck-day', day)
+    }
     const slot = latestCollectionSlot(time)
-    const due = this.sources.filter((source) => {
+    const order = [
+      ...this.sources.slice(this.nextSource),
+      ...this.sources.slice(0, this.nextSource),
+    ]
+    const due = order.filter((source) => {
+      if (source.scan) return scanWake(this.archive, source, time, slot, force) <= time
       const retryAt = Number(this.archive.setting('retry:' + source.id) ?? 0)
       const attempted = Number(this.archive.setting('slot:' + source.id) ?? 0)
       return time >= retryAt && (force || attempted < slot)
@@ -82,10 +114,24 @@ export class IdeaService {
     const work = Promise.resolve().then(async () => {
       try {
         for (const source of due) {
-          if (this.abort.signal.aborted) break
-          await this.collect(source, slot)
+          if (this.abort.signal.aborted || this.paused) break
+          if (source.scan)
+            this.nextSource = (this.sources.indexOf(source) + 1) % this.sources.length
+          if (source.scan)
+            await scanSource(
+              this.archive,
+              source,
+              this.now(),
+              slot,
+              force,
+              this.abort.signal,
+              this.now,
+            )
+          else await this.collect(source, slot)
         }
-        if (!this.abort.signal.aborted) this.backup()
+        if (!this.abort.signal.aborted) {
+          this.queueBackup(this.sources.some((source) => source.scan) ? 15 * 60_000 : 1000)
+        }
       } finally {
         this.inFlight = undefined
         if (!this.abort.signal.aborted) {
@@ -101,10 +147,15 @@ export class IdeaService {
 
   private schedule() {
     clearTimeout(this.clock)
+    if (this.paused) return
     const time = this.now()
     const slot = latestCollectionSlot(time)
     let next = slot + DAY
     for (const source of this.sources) {
+      if (source.scan) {
+        next = Math.min(next, scanWake(this.archive, source, time, slot))
+        continue
+      }
       if (Number(this.archive.setting('slot:' + source.id) ?? 0) >= slot) continue
       next = Math.min(next, Number(this.archive.setting('retry:' + source.id) ?? time))
     }
@@ -119,7 +170,7 @@ export class IdeaService {
       'validators:' + source.id + (source.validatorVersion ? ':' + source.validatorVersion : '')
     const validators = JSON.parse(this.archive.setting(validatorKey) ?? '{}') as Validators
     try {
-      const result = await source.read(this.abort.signal, validators)
+      const result = await source.read!(this.abort.signal, validators)
       if (this.abort.signal.aborted) return
       const completed = this.now()
       this.archive.recordCollection(
@@ -216,7 +267,7 @@ export class IdeaService {
 
   status() {
     return {
-      running: Boolean(this.inFlight),
+      running: this.running,
       sources: this.sources.map(
         (source) =>
           this.archive.lastSource(source.id) ?? {
@@ -232,7 +283,9 @@ export class IdeaService {
       history: this.archive
         .sourceHistory()
         .filter((record) => this.sources.some((source) => source.id === record.id)),
-      backupIssue: this.backupIssue,
+      backupIssue: this.backupIssue || this.worker?.issue || '',
+      historyPaused: this.archive.setting('collection:history-paused') === '1',
+      progress: collectionProgress(this.archive, this.sources, this.now()),
     }
   }
 
@@ -247,14 +300,47 @@ export class IdeaService {
     this.saved()
   }
 
+  queueHistory(start: number, end: number) {
+    for (const source of this.sources) {
+      if (!source.scan || source.id === 'jisilu') continue
+      for (let from = start; from < end; from += 30 * DAY) {
+        const to = Math.min(end, from + 30 * DAY)
+        this.archive.set(
+          'collection:manual:' + source.id + ':' + from + ':' + to,
+          JSON.stringify({ start: from, end: to }),
+        )
+      }
+    }
+    this.saved()
+    this.resume()
+  }
+
+  recheckHistory() {
+    this.archive.markCandidatesForRecheck()
+    const count = this.archive.recheckCandidates(this.now(), 500)
+    this.archive.set('collection:recheck-day', chinaDay(this.now()))
+    this.saved()
+    return count
+  }
+
+  pauseHistory(paused: boolean) {
+    this.archive.set('collection:history-paused', paused ? '1' : '0')
+    this.saved()
+    this.resume()
+  }
+
   private saved() {
     this.changed()
-    clearTimeout(this.snapshotTimer)
+    this.queueBackup()
+  }
+
+  private queueBackup(delay = 1000) {
+    if (this.snapshotTimer) return
     this.snapshotTimer = setTimeout(() => {
       this.snapshotTimer = undefined
       this.backup()
       this.changed()
-    }, 1000).unref()
+    }, delay).unref()
   }
 
   removeAccount(accountId: string) {
@@ -274,11 +360,12 @@ export class IdeaService {
   }
 
   dispose() {
+    this.worker?.dispose()
     const unsavedSnapshot = Boolean(this.snapshotTimer)
     clearTimeout(this.clock)
     clearTimeout(this.snapshotTimer)
     this.abort.abort()
-    if (unsavedSnapshot) this.backup()
+    if (unsavedSnapshot && this.database) this.backup()
     this.database?.close()
     this.database = undefined
   }

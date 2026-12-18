@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto'
 import { load } from 'cheerio'
-import { setTimeout as wait } from 'node:timers/promises'
 import { type IdeaCategory, type EvidenceState } from '../../src/shared/trading-ideas'
 import {
   canonicalKey,
   cleanText,
+  doiAlias,
   inferTopics,
   PAPER_SUMMARY_LIMIT,
   publication,
@@ -11,9 +12,9 @@ import {
   type CollectedIdea,
 } from './content'
 
+import { IdeaSourceCache } from './source-cache'
+
 const JISILU = 'https://www.jisilu.cn/topic/ETF'
-const ARXIV = 'https://rss.arxiv.org/rss/q-fin.TR+q-fin.PM'
-const REPEC = 'https://nep.repec.org/rss/nep-fmk.rss.xml'
 const MAX_BODY = 2 * 1024 * 1024
 const MAX_HEADLINE_ITEMS = 60
 const chinaMarket =
@@ -23,7 +24,7 @@ const transferTopic =
 const rumour = /传闻|网传|市场传言|未经证实|匿名消息/u
 
 export type Validators = { etag?: string; lastModified?: string }
-type SourceRead = {
+export type SourceRead = {
   items: CollectedIdea[]
   validators?: Validators
   details?: string
@@ -34,7 +35,8 @@ export type Collector = {
   label: string
   rank: number
   validatorVersion?: number
-  read: (signal: AbortSignal, validators: Validators) => Promise<SourceRead>
+  read?: (signal: AbortSignal, validators: Validators) => Promise<SourceRead>
+  scan?: (task: Scan, signal: AbortSignal, indexedReports?: string[]) => Promise<ScanResult>
 }
 
 export class SourceError extends Error {
@@ -109,7 +111,15 @@ function plainPaper(value: string) {
 
 export function parsePaperSummary(html: string) {
   const $ = load(html)
-  const abstract = $('meta[name="citation_abstract"]').attr('content')
+  const abstract = ['#abstract-body', 'blockquote.abstract']
+    .map((selector) =>
+      $(selector)
+        .first()
+        .text()
+        .replace(/^Abstract:\s*/iu, ''),
+    )
+    .concat($('meta[name="citation_abstract"]').attr('content') ?? '')
+    .sort((left, right) => right.length - left.length)[0]
   return abstract ? cleanText(abstract, PAPER_SUMMARY_LIMIT) : ''
 }
 
@@ -263,59 +273,339 @@ export function parsePapers(text: string, format: 'arxiv' | 'repec') {
     .slice(0, MAX_HEADLINE_ITEMS)
 }
 
-export function collectors(request: typeof fetch = fetch): Collector[] {
-  function publicFeed(
-    id: string,
-    label: string,
-    rank: number,
-    url: string,
-    parse: (text: string) => CollectedIdea[],
-    validatorVersion?: number,
-  ): Collector {
-    return {
-      id,
-      label,
-      rank,
-      validatorVersion,
-      async read(signal, validators) {
-        const response = await requestText(request, url, signal, validators)
-        return {
-          items: response.text === null ? [] : parse(response.text),
-          validators: response.validators,
-        }
-      },
-    }
+export type Scan = {
+  start: number
+  end: number
+  page: number
+  offset: number
+  urls?: string[]
+  expected?: number
+  gaps?: number
+  deferred?: string[]
+  repair?: boolean
+  head?: string
+  verify?: boolean
+  shifts?: number
+  oldestObserved?: number
+}
+
+export type ScanResult = {
+  items: CollectedIdea[]
+  next?: Scan
+  gaps?: number
+  details?: string
+  reportIndex?: string[]
+  oldestObserved?: number
+}
+
+const arxivApi = 'https://export.arxiv.org/api/query'
+const arxivPageSize = 50
+const forumList = 'https://www.jisilu.cn/question/ajax/discuss/sort_type-new__topic_id-206__page-'
+
+function arxivMinute(time: number) {
+  return new Date(time).toISOString().slice(0, 16).replace(/\D/gu, '')
+}
+
+export function parseArxivPage(text: string) {
+  const $ = load(text, { xml: true })
+  const rawTotal = $('opensearch\\:totalResults').text()
+  const total = Number(rawTotal)
+  if (!$('feed').length || !/^\d+$/u.test(rawTotal) || !Number.isSafeInteger(total))
+    throw new SourceError('arXiv 响应缺少有效的结果数量')
+  const rows = $('feed > entry')
+    .toArray()
+    .map((node) => {
+      const row = $(node)
+      const id = row
+        .children('id')
+        .text()
+        .match(/^https?:\/\/arxiv\.org\/abs\/(.+)v(\d+)$/u)
+      const published = row.children('published').text()
+      const updated = Date.parse(row.children('updated').text())
+      const title = row.children('title').text().trim()
+      if (!id || !title || !publication(published) || !Number.isFinite(updated))
+        throw new SourceError('arXiv 返回了无法识别的论文记录')
+      const url = sourceUrl('https://arxiv.org/abs/' + id[1])
+      if (!url) throw new SourceError('arXiv 返回了无效的论文链接')
+      const summary = plainPaper(row.children('summary').text())
+      const doi = doiAlias(row.children('arxiv\\:doi').text())
+      return {
+        item: {
+          ...classifyPaper(
+            entry(
+              url,
+              title,
+              row
+                .children('author')
+                .find('name')
+                .map((_, author) => $(author).text())
+                .get()
+                .join('、'),
+              '论文',
+              '研究摘要',
+              summary,
+              published,
+            ),
+          ),
+          sourceVersion: Number(id[2]),
+          ...(doi ? { aliases: [doi] } : {}),
+        },
+        updated,
+      }
+    })
+  return { total, rows }
+}
+
+function classifyPaper(item: CollectedIdea): CollectedIdea {
+  const body = item.title + ' ' + item.summary
+  const local = chinaMarket.test(body)
+  const transferable = !local && transferTopic.test(body) && inferTopics(body).length > 0
+  const foreign =
+    /U\.S\.|United States|Japan(?:ese)?|Korea(?:n)?|Europe(?:an)?|NASDAQ|S&P\s*500|NYSE|美股|日本股市/iu.test(
+      body,
+    )
+  return {
+    ...item,
+    market: local ? '中国市场' : foreign ? '海外市场' : '市场未注明',
+    screening: local ? '国内研究' : transferable ? '迁移候选' : '待筛选',
   }
-  return [
-    {
-      id: 'jisilu',
-      label: '集思录 ETF 话题',
-      rank: 1,
-      async read(signal) {
-        const list = await requestText(request, JISILU, signal)
-        const threads = parseJisilu(list.text ?? '')
-        const active = threads.slice(0, 8)
-        const items = []
-        let failures = 0
-        for (const [index, thread] of active.entries()) {
-          if (index) await wait(400, undefined, { signal })
-          try {
-            const response = await requestText(request, thread.item.url, signal)
-            items.push(parseJisiluPost(response.text ?? '', thread.item))
-          } catch (error) {
-            signal.throwIfAborted()
-            if (error instanceof SourceError && error.retryAfter) throw error
-            items.push(thread.item)
-            failures++
+}
+
+function reportUrls(html: string, directory: string) {
+  const $ = load(html)
+  const reports = $('a[href]')
+    .map((_, element) => $(element).attr('href'))
+    .get()
+    .filter((href) => /^\d{4}-\d{2}-\d{2}\.html$/u.test(href ?? ''))
+    .map((href) => new URL(href!, directory).href)
+  if (!reports.length) throw new SourceError('无法识别 RePEc 报告目录')
+  return [...new Set(reports)].sort().reverse()
+}
+
+function forumReplies(html: string, parent: CollectedIdea) {
+  const $ = load(html)
+  const rows = $('[id^=answer_list_]').toArray()
+  const expected = Number(
+    $('.aw-question-detail-box h2')
+      .text()
+      .match(/(\d+)\s*个回复/u)?.[1] ?? 0,
+  )
+  const items = rows.flatMap((node) => {
+    const row = $(node)
+    const id = row.attr('id')?.match(/^answer_list_(\d+)$/u)?.[1]
+    const summary = cleanText(row.find('.markitup-box').first().text(), 2400)
+    if (!id || !summary) return []
+    const url = parent.url + '#answer_' + id
+    return [
+      {
+        ...entry(
+          url,
+          parent.title + ' · 回复',
+          row.find('.publisher .aw-user-name').first().text(),
+          '公开社区与开源',
+          '作者观点',
+          summary,
+          forumTime(row.find('.aw-dynamic-topic-meta .pull-left').first().text()),
+        ),
+        key: 'jisilu:answer:' + id,
+      },
+    ]
+  })
+  return { items, gaps: Math.max(0, expected - items.length) }
+}
+
+export function collectors(request: typeof fetch = fetch, cacheDirectory?: string): Collector[] {
+  const cache = new IdeaSourceCache(cacheDirectory)
+  async function read(url: string, signal: AbortSignal) {
+    return cache.read(url, async () => (await requestText(request, url, signal)).text ?? '')
+  }
+  const arxiv: Collector = {
+    id: 'arxiv',
+    label: 'arXiv 量化金融',
+    rank: 3,
+    async scan(task, signal) {
+      const revisions = task.page === 1
+      const query = revisions
+        ? 'cat:q-fin.*'
+        : 'cat:q-fin.* AND submittedDate:[' +
+          arxivMinute(task.start) +
+          ' TO ' +
+          arxivMinute(task.end) +
+          ']'
+      const params = new URLSearchParams({
+        search_query: query,
+        start: String(task.offset),
+        max_results: String(arxivPageSize),
+        sortBy: revisions ? 'lastUpdatedDate' : 'submittedDate',
+        sortOrder: revisions ? 'descending' : 'ascending',
+      })
+      const { total, rows } = parseArxivPage(await read(arxivApi + '?' + params, signal))
+      if (total > task.offset && !rows.length) throw new SourceError('arXiv 分页结果不完整')
+      if (!revisions && task.expected !== undefined && task.expected !== total)
+        return {
+          items: [],
+          next: { ...task, offset: 0, expected: total },
+          details: '检索结果变化，重新核对区间',
+        }
+      const items = rows
+        .filter(({ item, updated }) => {
+          const time = revisions ? updated : Date.parse(item.publication!.value)
+          return time >= task.start && time < task.end
+        })
+        .map(({ item }) => item)
+      const exhausted =
+        task.offset + rows.length >= total ||
+        (revisions && rows.some(({ updated }) => updated < task.start))
+      const next = !exhausted
+        ? { ...task, offset: task.offset + rows.length, expected: total }
+        : !revisions && task.page === 0
+          ? { ...task, page: 1, offset: 0, expected: undefined }
+          : undefined
+      return { items, next }
+    },
+  }
+  const repec = ['fmk', 'rmg', 'for', 'ecm', 'ets'].map((topic): Collector => {
+    const directory = 'https://ideas.repec.org/n/nep-' + topic + '/'
+    return {
+      id: topic === 'fmk' ? 'repec' : 'repec-' + topic,
+      label: 'RePEc NEP-' + topic.toUpperCase(),
+      rank: 2,
+      async scan(task, signal, indexedReports) {
+        if (!task.urls) {
+          const index = reportUrls(await read(directory, signal), directory)
+          const previous = indexedReports?.length ? new Set(indexedReports) : undefined
+          const reports = index.filter((url) => {
+            const day = Date.parse(url.slice(-15, -5))
+            const inRange = day < task.end && day + 86400000 > task.start
+            return inRange || (task.page === 0 && previous && !previous.has(url) && day < task.end)
+          })
+          const reportIndex =
+            task.page === 0
+              ? [
+                  ...new Set([
+                    ...(indexedReports ?? []),
+                    ...index.filter((url) => Date.parse(url.slice(-15, -5)) < task.end),
+                  ]),
+                ]
+              : undefined
+          return {
+            items: [],
+            reportIndex,
+            next: reports.length ? { ...task, urls: reports } : undefined,
           }
         }
-        return {
-          items: [...items, ...threads.slice(active.length, 24).map((row) => row.item)],
-          details: failures ? failures + ' 个帖子详情暂不可读，已保留标题' : '',
+        const url = task.urls[0]
+        if (url.startsWith(directory)) {
+          const $ = load(await read(url, signal))
+          const papers = $('li.list-group-item > a[href*="/p/"]')
+            .map((_, node) => {
+              const href = $(node).attr('href')
+              return href && /^https:\/\/ideas\.repec\.org\/p\/[a-z0-9/_%-]+\.html$/iu.test(href)
+                ? href
+                : null
+            })
+            .get()
+          if (!papers.length) throw new SourceError('无法识别 RePEc 报告论文列表')
+          return { items: [], next: { ...task, urls: [...new Set(papers), ...task.urls.slice(1)] } }
         }
+        const html = await read(url, signal)
+        const $ = load(html)
+        const title = $('h1').first().text().trim()
+        const handle = $('meta[name="handle" i]').attr('content')
+        if (!title || !handle) throw new SourceError('无法识别 RePEc 论文标识')
+        const year =
+          $('script[type="application/ld+json"]')
+            .text()
+            .match(/"datePublished"\s*:\s*"([^"]+)"/u)?.[1] ?? ''
+        const item = classifyPaper(
+          entry(
+            url,
+            title,
+            $('meta[name="citation_author" i]')
+              .map((_, node) => $(node).attr('content'))
+              .get()
+              .join('、'),
+            '论文',
+            '研究摘要',
+            parsePaperSummary(html),
+            year,
+          ),
+        )
+        const doi = doiAlias($('meta[name="citation_doi" i]').attr('content') ?? '')
+        if (doi) item.aliases = [doi]
+        item.key = canonicalKey('https://d.repec.org/n?u=' + encodeURIComponent(handle))
+        const urls = task.urls.slice(1)
+        return { items: [item], next: urls.length ? { ...task, urls } : undefined }
       },
+    }
+  })
+  const jisilu: Collector = {
+    id: 'jisilu',
+    label: '集思录 ETF 话题',
+    rank: 1,
+    async scan(task, signal) {
+      if (!task.urls?.length) {
+        const page = task.verify ? 1 : task.page
+        const text = await read(forumList + page, signal)
+        if (!text.trim()) {
+          if (page === 1) throw new SourceError('集思录第一页为空，暂不能确认覆盖')
+          return { items: [], next: { ...task, verify: true } }
+        }
+        const posts = parseJisilu('<div id="c_question_list">' + text + '</div>')
+        if (!posts.length) throw new SourceError('集思录分页未返回可识别帖子')
+        const fingerprint =
+          page === 1
+            ? createHash('sha256')
+                .update(JSON.stringify(posts.map((post) => [post.item.url, post.activity])))
+                .digest('hex')
+            : undefined
+        if (task.verify && fingerprint === task.head)
+          return { items: [], gaps: task.gaps, oldestObserved: task.oldestObserved }
+        if (task.verify && (task.shifts ?? 0) >= 2)
+          return {
+            items: [],
+            gaps: (task.gaps ?? 0) + 1,
+            details: '检查期间列表多次变化，已保留覆盖缺口',
+          }
+        const next = task.verify
+          ? { ...task, page: 1, gaps: 0, shifts: (task.shifts ?? 0) + 1, verify: false }
+          : task
+        return {
+          items: [],
+          next: {
+            ...next,
+            head: fingerprint ?? task.head,
+            urls: [...new Set(posts.map((post) => post.item.url))],
+          },
+        }
+      }
+      const url = task.urls[0]
+      const html = await read(url, signal)
+      const post = parseJisiluPost(html, entry(url, '', '', '公开社区与开源', '作者观点', '', ''))
+      const { items, gaps } = forumReplies(html, post)
+      const urls = task.urls.slice(1)
+      const totalGaps = (task.gaps ?? 0) + gaps
+      const dates = [post, ...items]
+        .map((item) => Date.parse(item.publication?.value ?? ''))
+        .filter(Number.isFinite)
+      const oldest = Math.min(task.oldestObserved ?? Infinity, ...dates)
+      const oldestObserved = Number.isFinite(oldest) ? oldest : undefined
+      return {
+        items: [post, ...items],
+        gaps: totalGaps,
+        oldestObserved,
+        next:
+          task.repair && !urls.length
+            ? undefined
+            : {
+                ...task,
+                page: urls.length ? task.page : task.page + 1,
+                urls: urls.length ? urls : undefined,
+                gaps: totalGaps,
+                oldestObserved,
+              },
+      }
     },
-    publicFeed('arxiv', 'arXiv 量化金融', 3, ARXIV, (text) => parsePapers(text, 'arxiv'), 3),
-    publicFeed('repec', 'RePEc 金融市场', 2, REPEC, (text) => parsePapers(text, 'repec'), 3),
-  ]
+  }
+  return [jisilu, arxiv, ...repec]
 }
