@@ -175,8 +175,19 @@
   white-space: nowrap;
 }
 .calendar-event.is-next {
-  background: linear-gradient(105deg, #f6e49c, #f3df94);
-  border-bottom-color: #dfc879;
+  background: #faf2d6;
+  border-bottom-color: #e8dfc2;
+}
+.calendar-event.is-ongoing {
+  background: linear-gradient(105deg, #f8edcc, #f6e9c4);
+  border-bottom-color: #e5d7ab;
+}
+.calendar-event.is-ongoing .calendar-event-title,
+.calendar-event.is-ongoing .calendar-event-tag {
+  font-weight: 600;
+}
+.calendar-event:is(.is-ongoing, .is-next) :is(time, .calendar-event-tag) {
+  color: var(--green);
 }
 .calendar-event.is-past {
   opacity: 0.5;
