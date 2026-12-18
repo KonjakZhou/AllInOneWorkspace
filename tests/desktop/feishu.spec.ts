@@ -126,7 +126,7 @@ async function injectMocks() {
         })
         const items: unknown[] = [
           timed('past', '已完成 · 晨间计划', base.getTime(), base.getTime() + 60000),
-          timed('ongoing', '进行中 · 产品讨论', now.getTime() - 60000, now.getTime() + 300000),
+          timed('ongoing', '产品讨论', now.getTime() - 60000, now.getTime() + 300000),
           {
             ...timed('next', '下一场 · 设计评审', now.getTime() + 600000, now.getTime() + 2400000),
             attendees: [
@@ -342,10 +342,10 @@ test('calendar OAuth follows its original account, shares connections, exports n
   await expect(
     cards
       .first()
-      .locator('.calendar-event')
-      .filter({ hasText: '进行中 · 产品讨论' })
+      .locator('.calendar-event.is-ongoing')
+      .filter({ hasText: '产品讨论' })
       .locator('.calendar-event-tag'),
-  ).toHaveText('TODAY')
+  ).toHaveText('ONGOING')
   expect(
     await cards
       .first()
@@ -397,12 +397,16 @@ test('calendar shows relative tags and hover details with rooms, keyboard access
   await expect(card.locator('.widget-scroll-footer')).toContainText(/更新于 \d{2}:\d{2}:\d{2}/)
   const tags = await card.locator('.calendar-event-tag').allTextContents()
   expect(tags).toContain('TODAY')
-  expect(tags).toContain('NEXT')
-  expect(tags.every((tag) => ['TODAY', 'NEXT'].includes(tag))).toBe(true)
+  expect(tags.every((tag) => ['TODAY', 'NEXT', 'ONGOING'].includes(tag))).toBe(true)
+  const ongoing = card.locator('.calendar-event.is-ongoing')
+  await expect(ongoing.locator('.calendar-event-title')).toHaveText('产品讨论')
+  await expect(ongoing.locator('.calendar-event-tag')).toHaveText('ONGOING')
+  await expect(ongoing.locator('.calendar-event-title')).toHaveCSS('font-weight', '600')
   await expect(card.locator('.calendar-divider').first()).toContainText('·明天')
   await expect(card.locator('.calendar-day').nth(1).locator('.calendar-event-tag')).toHaveCount(0)
   await expect(card.locator('.calendar-day').nth(2).locator('.calendar-event-tag')).toHaveCount(0)
   const row = card.locator('.calendar-event.is-next')
+  await expect(row.locator('.calendar-event-tag')).toHaveText('NEXT')
   await row.hover()
   const detail = page.getByRole('tooltip')
   await expect(detail).toContainText('下一场 · 设计评审')
@@ -466,6 +470,8 @@ test('calendar details stay open across the gap and allow copying selected text'
       },
       [width, height],
     )
+    await row.scrollIntoViewIfNeeded()
+    await card.screenshot({ path: `test-results/feishu-calendar-highlights-${width}.png` })
     await row.click()
     await expect(detail).toBeVisible()
     const anchor = (await row.boundingBox())!
@@ -554,6 +560,7 @@ test('calendar fits the minimum window and card, retains editing controls and sh
   await page.getByRole('button', { name: '关闭对话框' }).click()
   const card = page.getByRole('article', { name: '飞书日历', exact: true })
   await expect(card.locator('.calendar-event.is-next')).toBeVisible()
+  await expect(card.locator('.calendar-event.is-ongoing')).toBeVisible()
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 720))
   await page.getByRole('button', { name: '编辑布局', exact: true }).click()
   await expect(card.locator('.drag-handle')).toBeVisible()

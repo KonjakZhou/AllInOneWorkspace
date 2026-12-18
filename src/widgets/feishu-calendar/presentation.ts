@@ -52,7 +52,10 @@ export function eventRange(event: CalendarEvent) {
 export function eventTag(event: CalendarEvent, day: Date, now: Date, nextId?: string) {
   const key = dateKey(day)
   if (event.id === nextId && dateKey(new Date(event.start)) === key) return 'NEXT'
-  return key === dateKey(now) ? 'TODAY' : ''
+  if (key !== dateKey(now)) return ''
+  const time = now.getTime()
+  if (!event.allDay && event.start <= time && time < event.end) return 'ONGOING'
+  return 'TODAY'
 }
 
 export function eventDetailRange(event: CalendarEvent) {

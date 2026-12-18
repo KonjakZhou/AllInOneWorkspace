@@ -138,12 +138,13 @@ export function CalendarEventRow({
       window.removeEventListener('pointercancel', dismiss)
     }
   }, [open, event])
+  const highlight = tag === 'ONGOING' ? 'is-ongoing' : tag === 'NEXT' ? 'is-next' : ''
   return (
     <>
       <button
         ref={row}
         type="button"
-        className={`calendar-event ${tag === 'NEXT' ? 'is-next' : ''} ${past ? 'is-past' : ''}`}
+        className={`calendar-event ${highlight} ${past ? 'is-past' : ''}`}
         aria-describedby={open ? id : undefined}
         // Scrolling a row under a stationary pointer should not reopen its tooltip.
         onMouseMove={show}

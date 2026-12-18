@@ -101,7 +101,7 @@ describe('Feishu API and event semantics', () => {
         .rooms,
     ).toBeUndefined()
   })
-  it('keeps tomorrow in the date heading, with only NEXT and TODAY on rows', () => {
+  it('labels ongoing and next events without repeating their labels on later days', () => {
     const today = new Date(2026, 11, 31, 12)
     const tomorrow = new Date(2027, 0, 1)
     const later = new Date(2027, 0, 2)
@@ -116,7 +116,14 @@ describe('Feishu API and event semantics', () => {
     expect(eventTag(event, tomorrow, today, 'other')).toBe('')
     expect(eventTag(event, later, today, 'other')).toBe('')
     const ongoing = { ...event, start: today.getTime() - 1000, end: today.getTime() + 1000 }
-    expect(eventTag(ongoing, today, today)).toBe('TODAY')
+    expect(eventTag(ongoing, today, new Date(ongoing.start - 1), 'e')).toBe('NEXT')
+    expect(eventTag(ongoing, today, new Date(ongoing.start))).toBe('ONGOING')
+    expect(eventTag(ongoing, today, today)).toBe('ONGOING')
+    expect(eventTag(ongoing, today, new Date(ongoing.end))).toBe('TODAY')
+    expect(eventTag({ ...ongoing, allDay: true }, today, today)).toBe('TODAY')
+    const overlapping = { ...ongoing, id: 'overlapping', end: tomorrow.getTime() + 1000 }
+    expect(eventTag(overlapping, today, today)).toBe('ONGOING')
+    expect(eventTag(overlapping, tomorrow, today)).toBe('')
     expect(eventTag(event, later, today, 'e')).toBe('')
     expect(dayLabel(tomorrow, today)).toBe('1月1日·星期五·明天')
     expect(dayLabel(later, today)).toBe('1月2日·星期六')
