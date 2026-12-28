@@ -1,0 +1,195 @@
+.ark-usage {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.ark-usage-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 8px 12px 0;
+}
+
+.ark-usage-filters {
+  display: flex;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.ark-usage-days.button.small {
+  gap: 3px;
+  padding-inline: 4px;
+  cursor: text;
+}
+
+.ark-usage-days:focus-within {
+  border-color: var(--control-hover-border);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.ark-usage-days input {
+  width: 3ch;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.ark-usage-days input:focus-visible {
+  outline: none;
+}
+
+.ark-usage-heading h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.ark-usage-heading h3 svg,
+.ark-usage-value strong {
+  color: var(--peach-ink);
+}
+
+.ark-usage-summary {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 14px;
+}
+
+.ark-usage-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  font-variant-numeric: tabular-nums;
+  max-width: 100%;
+}
+
+.ark-usage-value strong {
+  font-size: 29px;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+
+.ark-usage-value span,
+.ark-usage-period {
+  color: var(--muted-ink);
+  font-size: 11px;
+}
+
+.ark-usage-details {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.ark-usage-trend {
+  --ark-trend-axis-width: 48px;
+  --ark-trend-axis-gap: 4px;
+  --ark-trend-height: 62px;
+  margin: 0;
+  padding: 0 14px 8px;
+}
+
+.ark-usage-trend-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  color: var(--muted-ink);
+  font-size: 10px;
+  min-height: 14px;
+}
+
+.ark-usage-trend-caption output {
+  color: var(--peach-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ark-usage-trend-plot {
+  display: grid;
+  grid-template-columns: var(--ark-trend-axis-width) minmax(0, 1fr);
+  gap: var(--ark-trend-axis-gap);
+}
+
+.ark-usage-trend-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: var(--ark-trend-height);
+  color: var(--muted-ink);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+  text-align: right;
+}
+
+.ark-usage-trend-dates {
+  position: relative;
+  margin-inline-start: calc(var(--ark-trend-axis-width) + var(--ark-trend-axis-gap));
+  color: var(--muted-ink);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  min-height: 14px;
+}
+
+.ark-usage-trend-date-tick {
+  position: absolute;
+  inset-block-start: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.ark-usage-trend svg {
+  display: block;
+  width: 100%;
+  height: var(--ark-trend-height);
+}
+
+.ark-usage-trend line {
+  stroke: var(--line);
+}
+
+.ark-usage-trend .ark-usage-trend-axis-line {
+  stroke: var(--control-border);
+  vector-effect: non-scaling-stroke;
+}
+
+.ark-usage-trend-band {
+  fill: var(--peach-surface);
+}
+
+.ark-usage-trend .ark-usage-trend-divider {
+  stroke: color-mix(in srgb, var(--peach-ink) 22%, var(--peach-surface));
+  vector-effect: non-scaling-stroke;
+}
+
+.ark-usage-trend-bar {
+  fill: color-mix(in srgb, var(--peach-ink) 86%, var(--peach-surface));
+}
+
+.ark-usage-trend-bar[data-selected] {
+  fill: var(--peach-ink);
+}
+
+.ark-usage-trend-empty {
+  margin: 0;
+  padding: 0 14px 8px;
+  color: var(--muted-ink);
+  font-size: 11px;
+}

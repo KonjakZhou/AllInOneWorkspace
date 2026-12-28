@@ -25,6 +25,8 @@
   --selected-border: #d9e3cb;
   --lavender-surface: #f2eff7;
   --lavender-hover: #ece8f3;
+  --peach-surface: #fff0e7;
+  --peach-ink: #a93e24;
 }
 * {
   box-sizing: border-box;
@@ -339,7 +341,7 @@ button svg {
   border-color: var(--line);
 }
 .choice-picker-panel .choice-picker-option[aria-selected='true'] {
-  color: var(--green);
+  color: var(--choice-picker-selected-ink, var(--green));
   background: var(--selected-surface);
 }
 .choice-picker-option:focus-visible {
@@ -870,7 +872,19 @@ button svg {
   background: linear-gradient(155deg, #fffefa, #eff5e9);
 }
 .widget-card.accent-peach {
-  background: linear-gradient(155deg, #fffefa, #fff0e7);
+  --peach-picker-surface: color-mix(in srgb, var(--white) 65%, var(--peach-surface));
+  background: linear-gradient(155deg, var(--white), var(--peach-surface));
+}
+.widget-card.accent-peach :is(.choice-picker, .ark-usage-days) {
+  --white: var(--peach-picker-surface);
+  --muted-ink: var(--peach-ink);
+  --control-border: color-mix(in srgb, var(--peach-ink) 18%, var(--peach-surface));
+  --control-hover-border: color-mix(in srgb, var(--peach-ink) 35%, var(--peach-surface));
+  --control-hover: var(--peach-surface);
+  --line: var(--control-border);
+  --selected-surface: color-mix(in srgb, var(--peach-ink) 9%, var(--peach-surface));
+  --choice-picker-selected-ink: var(--peach-ink);
+  --focus-ring: var(--peach-ink);
 }
 .widget-card.accent-lavender {
   background: linear-gradient(155deg, #fffefa, var(--lavender-surface));

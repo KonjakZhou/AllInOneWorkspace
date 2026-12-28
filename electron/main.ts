@@ -46,6 +46,8 @@ import { releaseUrl } from './updates/protocol'
 import { MailService } from './mail/service'
 import { MailStorage } from './mail/storage'
 import { registerMailHandlers } from './mail/ipc'
+import { ArkUsageService } from './ark-usage/service'
+import { arkUsageQuerySchema, arkUsageUrl, defaultArkUsageQuery } from '../src/shared/ark-usage'
 
 const dirname = fileURLToPath(new URL('.', import.meta.url))
 app.setName('All In One Workspace')
@@ -121,9 +123,13 @@ const mail = new MailService(
     if (window && !window.isDestroyed()) window.webContents.send('mail:changed', workspace, change)
   },
 )
+const arkUsage = new ArkUsageService((account) => {
+  if (window && !window.isDestroyed()) window.webContents.send('ark-usage:changed', account)
+})
 
 function useWorkspace(snapshot: Snapshot) {
   mail.activate(snapshot.workspace.accountId)
+  arkUsage.activate(snapshot.workspace.accountId)
   return snapshot
 }
 
@@ -194,6 +200,7 @@ function createWindow() {
   window.on('closed', () => {
     window = null
     mail.deactivate()
+    arkUsage.activate()
   })
   window.webContents.on('render-process-gone', async () => {
     if (!window) return
@@ -281,6 +288,21 @@ else {
       () => window,
     )
     mail.startMaintenance()
+    const usageQuery = arkUsageQuerySchema.default(defaultArkUsageQuery)
+    handle('ark-usage:state', (id, query) =>
+      arkUsage.state(idSchema.parse(id), usageQuery.parse(query)),
+    )
+    handle('ark-usage:cache', (id) => arkUsage.cache(idSchema.parse(id)))
+    handle('ark-usage:prefetch', (id, query) =>
+      arkUsage.prefetch(idSchema.parse(id), usageQuery.parse(query)),
+    )
+    handle('ark-usage:refresh', (id, force, query) =>
+      arkUsage.refresh(idSchema.parse(id), usageQuery.parse(query), force === true),
+    )
+    handle('ark-usage:connect', (id, query) =>
+      arkUsage.connect(idSchema.parse(id), usageQuery.parse(query), window!),
+    )
+    handle('ark-usage:details', () => shell.openExternal(arkUsageUrl))
     handle('workspace:save', (input) => store.save(input))
     handle('account:create', async (name) => useWorkspace(await store.createAccount(name)))
     handle('account:rename', (id, name) => store.renameAccount(id, name))
@@ -292,6 +314,7 @@ else {
           await store.deleteAccount(id, async (accountId) => {
             await feishu.removeAccount(accountId)
             await mail.removeWorkspace(accountId)
+            await arkUsage.removeAccount(accountId)
           }),
         )
       } catch (error) {

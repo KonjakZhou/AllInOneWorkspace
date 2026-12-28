@@ -4,6 +4,7 @@ import type { TelegraphAPI } from './telegraph'
 import type { TradingIdeasAPI } from './trading-ideas'
 import type { UpdatesAPI } from './updates'
 import type { MailAPI } from './mail'
+import type { ArkUsageAPI } from './ark-usage'
 
 export type AccountTransferStatus = {
   label: string
@@ -17,6 +18,7 @@ export interface DesktopAPI {
   feishu: FeishuAPI
   telegraph: TelegraphAPI
   tradingIdeas: TradingIdeasAPI
+  arkUsage: ArkUsageAPI
   load(): Promise<Snapshot>
   save(workspace: Workspace): Promise<void>
   createAccount(name: string): Promise<Snapshot>

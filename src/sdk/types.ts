@@ -18,7 +18,7 @@ export interface WidgetDefinition<C extends Json = Json, D extends Json = Json> 
   name: string
   description: string
   version: number
-  icon: 'text' | 'counter' | 'widget' | 'calendar' | 'news' | 'mail'
+  icon: 'text' | 'counter' | 'widget' | 'calendar' | 'news' | 'mail' | 'usage'
   chrome?: 'standard' | 'compact'
   accent: 'sage' | 'peach' | 'lavender' | 'sand'
   defaultSize: { w: number; h: number }
