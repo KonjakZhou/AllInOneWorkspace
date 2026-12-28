@@ -46,6 +46,21 @@ const api: DesktopAPI = {
     },
   },
   tradingIdeas,
+  arkUsage: {
+    state: (account, query) => invoke('ark-usage:state', account, query),
+    cache: (account) => invoke('ark-usage:cache', account),
+    prefetch: (account, preferred) => invoke('ark-usage:prefetch', account, preferred),
+    refresh: (account, force, query) => invoke('ark-usage:refresh', account, force === true, query),
+    connect: (account, query) => invoke('ark-usage:connect', account, query),
+    openDetails: () => invoke('ark-usage:details'),
+    onChanged: (account, callback) => {
+      const listener = (_event: unknown, id: string) => {
+        if (id === account) callback()
+      }
+      ipcRenderer.on('ark-usage:changed', listener)
+      return () => ipcRenderer.removeListener('ark-usage:changed', listener)
+    },
+  },
   telegraph: {
     getFeed: (force) => invoke('telegraph:feed', force === true),
     loadOlder: (cursor) => invoke('telegraph:older', cursor),

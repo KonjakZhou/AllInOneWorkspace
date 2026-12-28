@@ -10,6 +10,9 @@ extraResources:
   - from: out/installer/aio-update-installer
     to: aio-update-installer
 asar: true
+electronFuses:
+  enableCookieEncryption: true
+  resetAdHocDarwinSignature: true
 mac:
   icon: build/icon.icns
   category: public.app-category.productivity

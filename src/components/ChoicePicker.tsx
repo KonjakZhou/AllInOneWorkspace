@@ -3,7 +3,7 @@ import { Check, ChevronDown } from 'lucide-react'
 
 type Choice<T extends string> = { value: T; label: string }
 
-export function usePicker(width?: number) {
+export function usePicker(width?: number, minWidth = 0) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
@@ -21,11 +21,16 @@ export function usePicker(width?: number) {
     const margin = 8
     const below = window.innerHeight - rect.bottom - margin * 2
     const above = rect.top - margin * 2
-    const panelWidth = Math.min(width ?? rect.width, window.innerWidth - margin * 2)
+    const panelWidth = Math.min(
+      Math.max(width ?? rect.width, minWidth),
+      window.innerWidth - margin * 2,
+    )
+    const anchor =
+      width === undefined && panelWidth > rect.width ? rect.right - panelWidth : rect.left
     const upwards = below < (width ? 350 : 220) && above > below
     panel.style.width = panelWidth + 'px'
     panel.style.left =
-      Math.max(margin, Math.min(rect.left, window.innerWidth - panelWidth - margin)) + 'px'
+      Math.max(margin, Math.min(anchor, window.innerWidth - panelWidth - margin)) + 'px'
     panel.style.top = upwards ? 'auto' : rect.bottom + 5 + 'px'
     panel.style.bottom = upwards ? window.innerHeight - rect.top + 5 + 'px' : 'auto'
     panel.style.maxHeight = Math.max(0, upwards ? above : below) + 'px'
@@ -62,6 +67,7 @@ export function ChoicePicker<T extends string>({
   onChange,
   disabled = false,
   compact = false,
+  minPanelWidth,
   showLabel = false,
   placeholder = '请选择',
 }: {
@@ -71,10 +77,11 @@ export function ChoicePicker<T extends string>({
   onChange: (value: T) => void
   disabled?: boolean
   compact?: boolean
+  minPanelWidth?: number
   showLabel?: boolean
   placeholder?: string
 }) {
-  const picker = usePicker()
+  const picker = usePicker(undefined, minPanelWidth)
   const selected = options.find((option) => option.value === value)
   const unavailable = disabled || options.length === 0
 
